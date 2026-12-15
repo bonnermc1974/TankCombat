@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Build output (PyInstaller / Nuitka)
+build/
+dist/
+*.spec
+*.build/
+*.dist/
+
+# Local player data
+highscores*.json
+settings.json
+battles.json
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
