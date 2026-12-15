@@ -6,12 +6,16 @@ A top-down tank combat game for Windows, inspired by the Atari 2600 tank duel. S
 ## Run
 
 ```
-pip install -r requirements.txt
+pip install -r requirements.txt     # pygame-ce (see below)
 python main.py              # fullscreen
 python main.py --windowed   # 1280x720 window
 python main.py --seed 4242 --size large   # a specific map (small / medium / large)
 python main.py --remote-bots --netsim latency=100,jitter=20,loss=5   # network test on one PC
 ```
+
+The game uses **pygame-ce**, the community-maintained fork of pygame (same `import pygame`,
+wheels for current Python versions including 3.14). It can't be installed next to classic
+pygame, because both install a `pygame` package: run `pip uninstall pygame` first.
 
 ## LAN play
 

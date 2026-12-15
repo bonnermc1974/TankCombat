@@ -278,14 +278,21 @@ class HostSession:
             self._broadcast({"t": "abandoned"})
             log.warning("match abandoned: connection not restored")
 
+    def _in_play(self):
+        """A match is being played (not lobby, not after the match ended)."""
+        if self.state != "playing":
+            return False
+        return self.rules is None or getattr(self.rules, "state", "playing") in ("playing",
+                                                                               "round_over")
+
     def _on_lost(self, peer):
         log.warning("lost %s %s (silent %.1f s), state=%s", peer.name, peer.address,
                     self.clock() - peer.last_recv, self.state)
         tank = self.world.tanks.get(peer.tank_id)
         peer.queue.clear()
         peer.last_input = NEUTRAL
-        if self.state == "lobby":
-            return                              # removed if not back in time
+        if not self._in_play():
+            return                              # lobby / match over: removed if not back
         if len(self.humans()) <= 2:
             self.paused = True
             self.pause_deadline = self.clock() + config.RECONNECT_WINDOW_S
@@ -321,7 +328,7 @@ class HostSession:
     def _on_gone(self, peer):
         tank = self.world.tanks.get(peer.tank_id)
         log.warning("%s did not reconnect within %.0f s", peer.name, config.RECONNECT_WINDOW_S)
-        if self.state == "lobby":
+        if not self._in_play():
             self._remove(peer)
             return
         if self.paused:

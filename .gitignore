@@ -22,3 +22,6 @@ battles.json
 .idea/
 .DS_Store
 Thumbs.db
+
+# Logs copied into the project
+*.log

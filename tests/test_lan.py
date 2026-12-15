@@ -114,6 +114,21 @@ class DisconnectTests(unittest.TestCase):
         self.assertEqual(m.host.state, "abandoned")
         self.assertEqual(m.clients[0].match, "abandoned")
 
+    def test_leaving_after_the_match_is_not_an_abandon(self):
+        m = Match(2, rounds=1)
+        m.start()
+        w, rules = m.host.world, m.host.rules
+        events = []
+        w._destroy_tank(m.tank(1), m.tank(0).id, events)
+        rules.on_events(m.host, events)
+        m.run(config.ROUND_CLEAR_S + 1)
+        self.assertEqual(rules.state, "over")
+        m.offline.add(1)
+        m.run(config.LINK_TIMEOUT_S + config.RECONNECT_WINDOW_S + 1)
+        self.assertFalse(m.host.paused)
+        self.assertNotEqual(m.host.state, "abandoned")
+        self.assertEqual(len(m.host.humans()), 1)       # the leaver's slot is free again
+
     def test_three_players_ghost_then_back(self):
         m = Match(3)
         m.start()
