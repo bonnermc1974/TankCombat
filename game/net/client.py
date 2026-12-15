@@ -9,6 +9,7 @@
 from collections import deque
 from dataclasses import replace
 import math
+import uuid
 
 import config
 from game.content import vehicles
@@ -65,13 +66,23 @@ class ClientSession:
         self.score = {"score": 0, "kills": 0, "round": 1, "values": {}}
         self.banners = []                 # [text, until host tick, (x, y) or None]
         self.game_over = None
+        # LAN / multiplayer
+        self.token = uuid.uuid4().hex     # lets the host give us our slot back on reconnect
+        self.match = "playing"            # lobby / playing / over / abandoned
+        self.last_recv = None
+        self.link_lost_at = None          # local time the host went silent
+        self.paused = None                # {"name", "until": local time} while paused
+        self.ghosts = {}                  # tank id -> local time its ghost window ends
+        self.mp = None                    # multiplayer scoreboard
+        self.results = None               # match results
+        self.left = {}                    # tank id -> name of players who left
 
     def connect(self):
         """Send HELLO (resent by the reliable channel until the host answers)."""
         if not self.connected:
             self.connected = True
             self.channel.send({"t": "hello", "name": self.name, "version": GAME_VERSION,
-                               "protocol": PROTOCOL_VERSION})
+                               "protocol": PROTOCOL_VERSION, "token": self.token})
 
     # --- receiving -------------------------------------------------------------------------
     def _on_message(self, msg):
@@ -86,8 +97,38 @@ class ClientSession:
             self.world.tick = msg["tick"]
             self.round = msg.get("round", 1)
             self.round_start_tick = msg.get("start_tick", 0)
+            self.match = msg.get("state", "playing")
+            self.token = msg.get("token") or self.token
             self.map_version += 1
+            self.snapshots.clear()
+            self.pending.clear()
             self.state = "playing"
+        elif t == "lobby":
+            self.match = "lobby"
+            self.results = None
+            self.round_start_tick = 1 << 31
+        elif t == "pause":
+            self.paused = {"name": msg["name"], "until": self.clock() + msg["seconds"]}
+        elif t == "resume":
+            self.paused = None
+            self.round_start_tick = msg["start_tick"]
+            self.offset = None              # host ticks stood still: re-learn the clock
+            self.snapshots.clear()
+        elif t == "abandoned":
+            self.paused = None
+            self.match = "abandoned"
+        elif t == "ghost":
+            self.ghosts[msg["tank"]] = self.clock() + msg["seconds"]
+        elif t == "unghost":
+            self.ghosts.pop(msg["tank"], None)
+        elif t == "left":
+            self.ghosts.pop(msg["tank"], None)
+            self.left[msg["tank"]] = msg["name"]
+        elif t == "mp_score":
+            self.mp = msg
+        elif t == "match_over":
+            self.match = "over"
+            self.results = msg
         elif t == "round":
             self._new_round(msg)
         elif t == "score":
@@ -108,6 +149,8 @@ class ClientSession:
                 self._on_event(msg["tick"], e)
 
     def _new_round(self, msg):
+        self.match = "playing"
+        self.results = None
         self.round = msg["round"]
         self.round_start_tick = msg["start_tick"]
         if msg["seed"] != self.seed:
@@ -131,6 +174,8 @@ class ClientSession:
 
     def countdown(self):
         """Seconds left before the round starts (0 when playing)."""
+        if self.match != "playing" or self.offset is None:
+            return 0.0
         left = (self.round_start_tick - self.host_tick_now()) / config.TICK_RATE
         return max(0.0, left)
 
@@ -187,7 +232,7 @@ class ClientSession:
             if tid == self.tank_id:
                 continue
             for k in ("x", "y", "angle", "speed", "alive", "reload_ticks", "shell_in_flight",
-                      "turning", "track_l", "track_r", "last_fire_tick"):
+                      "turning", "track_l", "track_r", "last_fire_tick", "ghost", "retired"):
                 setattr(t, k, d[k])
             t.prev_x, t.prev_y, t.prev_angle = t.x, t.y, t.angle
         w.wrecks = [Wreck(d["id"], d["tank_id"], d["color"], d["is_ai"], d["x"], d["y"],
@@ -202,7 +247,7 @@ class ClientSession:
             return
         before = (own.x, own.y)
         for k in ("x", "y", "angle", "speed", "alive", "reload_ticks", "shell_in_flight",
-                  "track_l", "track_r"):
+                  "track_l", "track_r", "ghost", "retired"):
             setattr(own, k, d[k])
         ack = snap["ack"]
         while self.pending and ack is not None and self.pending[0][0] <= ack:
@@ -224,6 +269,8 @@ class ClientSession:
         for _, data in self.transport.poll():
             if not data:
                 continue
+            self.last_recv = self.clock()
+            self.link_lost_at = None
             kind = data[0]
             if kind in (protocol.RELIABLE, protocol.ACK):
                 for msg in self.channel.on_packet(data):
@@ -232,14 +279,34 @@ class ClientSession:
                 self._on_snapshot(protocol.unpack_snapshot(data))
 
     # --- tick ------------------------------------------------------------------------------
+    def link_lost_for(self):
+        """Seconds since the host went silent (None if the link is fine)."""
+        if self.link_lost_at is None:
+            return None
+        return self.clock() - self.link_lost_at
+
+    def frozen(self):
+        """True when the host isn't taking inputs: lobby, countdown, pause, match over."""
+        if self.match != "playing" or self.paused is not None or self.link_lost_at is not None:
+            return True
+        return self.offset is not None and self.host_tick_now() < self.round_start_tick
+
     def tick(self):
         self._receive()
+        now = self.clock()
+        if self.state == "playing" and self.last_recv is not None and \
+                self.link_lost_at is None and now - self.last_recv > config.LINK_TIMEOUT_S:
+            self.link_lost_at = self.last_recv + config.LINK_TIMEOUT_S
+        lost = self.link_lost_for()
+        if lost is not None and lost > config.RECONNECT_WINDOW_S + 5 and \
+                self.state == "playing":
+            self.state = "host_lost"
         if self.state == "playing":
             self.seq += 1
             f = self.input_fn(self, self.seq) if self.input_fn else None
             f = replace(f, tick=self.seq) if f is not None else protocol.InputFrame(self.seq)
-            if self.offset is not None and self.host_tick_now() < self.round_start_tick:
-                f = protocol.InputFrame(self.seq)     # countdown: the host ignores inputs
+            if self.frozen():
+                f = protocol.InputFrame(self.seq)     # the host ignores inputs right now
             self.pending.append((self.seq, f))
             if len(self.pending) > 240:
                 self.pending.popleft()
@@ -333,6 +400,7 @@ class ClientSession:
                           "track_l", "track_r"):
                     setattr(t, k, getattr(own, k))
                 t.alive = da["alive"] and own.alive
+                t.ghost, t.retired = da["ghost"], da["retired"]
                 t.last_fire_tick = vw.tick - (self.seq - self.own_fire_seq)
                 continue
             db = b["tanks"].get(tid, da)
@@ -343,7 +411,7 @@ class ClientSession:
             t.track_l = _lerp(da["track_l"], db["track_l"], frac)
             t.track_r = _lerp(da["track_r"], db["track_r"], frac)
             for k in ("alive", "speed", "reload_ticks", "shell_in_flight", "turning",
-                      "last_fire_tick"):
+                      "last_fire_tick", "ghost", "retired"):
                 setattr(t, k, da[k])
         for tid in [k for k in vw.tanks if k not in seen]:
             del vw.tanks[tid]

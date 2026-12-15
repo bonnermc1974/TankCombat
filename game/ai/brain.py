@@ -75,7 +75,7 @@ class Brain:
         self.p = levels.params(level)
         self.aimer = Aimer(self.p.level, random.Random(self.rng.random()))
         self.targets_fn = targets_fn or (lambda world: [t for t in world.tanks.values()
-                                                       if not t.is_ai])
+                                                       if not t.is_ai and not t.ghost])
         self.state = "patrol"
         self.target_id = None
         self.memory = None          # (x, y, tick) of the last time this tank saw its target
@@ -349,8 +349,11 @@ class Brain:
                 return InputFrame(world.tick)
             turn, fire = self.aimer.update(world, me, tgt, self._visible(world, me, tgt))
             return InputFrame(world.tick, 0, turn, fire)
-        if self.map_key is not world.buildings:          # new round, new map: start fresh
+        jumped = self.last_pos is not None and \
+            math.hypot(me.x - self.last_pos[0], me.y - self.last_pos[1]) > 10
+        if self.map_key is not world.buildings or jumped:  # new map, or respawned
             self.map_key = world.buildings
+            self.last_pos = None
             self.memory, self.path, self.goal, self.state = None, [], None, "patrol"
             self.next_think = 0
         self.team.nav_for(world)

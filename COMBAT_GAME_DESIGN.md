@@ -542,6 +542,9 @@ Everything is saved to `%APPDATA%\Combat\settings.json` and remembered between r
 | D28 | Wreck lifetime | **AI wrecks disappear after 60 s.** Human wrecks stay for the round. Wrecks can't be destroyed. |
 | D29 | Single player progression | **No AI respawn.** All AI destroyed → next round (level). No difficulty increase and no bonus for now. |
 | D30 | Map size | Medium = 140 blocks, confirmed in the step 1 playtest. |
+| D31 | AI reload | Scales with level like speed: L1 3.0 s … L10 1.2 s at the default 1.5 s. |
+| D32 | Ghosts and rounds | A ghost (disconnected player) doesn't keep a round going and can't win it. Found in the step 5 three-process test, where a ghost held a round open for 24 s. |
+| D33 | LAN testing with one person | `--bot LEVEL` lets the AI drive a networked player. A bot host starts the match itself once no one new has joined for 3 s. |
 
 ## 16. Open questions
 

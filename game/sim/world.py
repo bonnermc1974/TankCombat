@@ -54,6 +54,8 @@ class Tank:
     speed_mult: float = 1.0         # AI level scaling of drive speed (design doc §9.2)
     turn_mult: float = 1.0          # AI level scaling of turn rate
     reload_mult: float = 1.0        # AI level scaling of reload time (>1 = slower)
+    ghost: bool = False             # disconnected player: frozen, can't be hit, not solid
+    retired: bool = False           # left the match for good
     spawn_index: int = 0
     prev_x: float = 0.0
     prev_y: float = 0.0
@@ -159,7 +161,7 @@ class World:
             if geom.rects_overlap(corners, w.corners()):
                 return True
         for o in self.tanks.values():
-            if o is tank or not o.alive:
+            if o is tank or not o.alive or o.ghost or tank.ghost:
                 continue
             if math.hypot(o.x - x, o.y - y) >= r + math.hypot(o.hl, o.hw):
                 continue
@@ -210,6 +212,23 @@ class World:
             t.shell_in_flight = True
             return True
         return False
+
+    def tank_overlaps(self, tank):
+        """True if another solid tank overlaps this one (a ghost waits for this to clear)."""
+        corners = tank.corners()
+        for o in self.tanks.values():
+            if o is tank or not o.alive or o.ghost:
+                continue
+            if geom.rects_overlap(corners, o.corners()):
+                return True
+        return False
+
+    def respawn(self, tank, spawn):
+        x, y, a = spawn
+        tank.x, tank.y, tank.angle = x, y, a
+        tank.prev_x, tank.prev_y, tank.prev_angle = x, y, a
+        tank.alive, tank.hp, tank.speed = True, tank.vtype.hit_points, 0.0
+        tank.reload_ticks, tank.shell_in_flight, tank.turning = 0, False, 0
 
     def line_clear(self, x0, y0, x1, y1):
         """True if nothing solid (buildings, wrecks) is on the segment."""
@@ -304,7 +323,7 @@ class World:
             consider(geom.segment_obb(x0, y0, x1, y1, w.x, w.y, w.angle, w.hl, w.hw, r),
                      "wreck", w)
         for o in self.tanks.values():
-            if not o.alive or o.id == shell.owner:
+            if not o.alive or o.ghost or o.id == shell.owner:
                 continue
             consider(geom.segment_obb(x0, y0, x1, y1, o.x, o.y, o.angle, o.hl, o.hw, r),
                      "tank", o)

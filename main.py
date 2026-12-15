@@ -1,4 +1,11 @@
-"""Combat — run this file to play:  python main.py  [--windowed] [--seed N] [--size medium]"""
+"""Combat — run this file to play.
+
+  python main.py                         single player against AI tanks
+  python main.py --host                  host a LAN game (others join; Enter starts)
+  python main.py --join                  search the LAN for games
+  python main.py --join 192.168.1.20     join a host directly
+  python main.py --join 127.0.0.1 --bot 3    a computer-driven player (testing with one person)
+"""
 import argparse
 import os
 import sys
@@ -21,8 +28,23 @@ def main():
     parser.add_argument("--netsim", help="fake network conditions, e.g. "
                         "latency=100,jitter=20,loss=5,dup=1,reorder=2 (ms one-way, percent)")
     parser.add_argument("--remote-bots", action="store_true",
-                        help="target tanks join as virtual remote players over the network")
+                        help="single player: targets join as virtual remote players")
+    lan = parser.add_argument_group("LAN play")
+    lan.add_argument("--host", action="store_true", help="host a LAN game")
+    lan.add_argument("--join", nargs="?", const="", metavar="ADDRESS",
+                     help="join a LAN game (no address: search the network)")
+    lan.add_argument("--name", help="player name (default: your user name)")
+    lan.add_argument("--bot", type=int, metavar="LEVEL",
+                     help="let the AI drive this player (1-10)")
+    lan.add_argument("--ai", type=int, help="AI tanks (single player: 1-3, host: 0-2)")
+    lan.add_argument("--ai-level", type=int, help="AI level 1-10")
+    lan.add_argument("--rounds", type=int, default=config.DEFAULT_ROUNDS_TO_WIN,
+                     help="round wins needed to win a LAN match")
+    lan.add_argument("--port", type=int, default=config.GAME_PORT, help="game port")
     args = parser.parse_args()
+    if args.host and args.join is not None:
+        parser.error("use either --host or --join")
+    mode = "host" if args.host else "join" if args.join is not None else "single"
 
     if sys.platform == "win32":
         try:  # use the real monitor resolution, not a DPI-scaled one
@@ -35,7 +57,9 @@ def main():
     try:
         netsim = NetSimConfig.parse(args.netsim) if args.netsim else None
         App(fullscreen=config.FULLSCREEN and not args.windowed, seed=args.seed,
-            map_size=args.size, netsim=netsim, remote_bots=args.remote_bots).run()
+            map_size=args.size, netsim=netsim, remote_bots=args.remote_bots, mode=mode,
+            join=args.join or None, name=args.name, bot_level=args.bot, ai_count=args.ai,
+            ai_level=args.ai_level, rounds=args.rounds, port=args.port).run()
     finally:
         pygame.quit()
 

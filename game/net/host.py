@@ -1,10 +1,18 @@
-"""Host session: runs the authoritative simulation (design doc §4.1).
+"""Host session: runs the authoritative simulation (design doc §4.1, §4.7).
 
 Clients send inputs every tick; the host applies them in order, one per tick, steps the world,
 and sends snapshots (30 Hz) plus reliable events. AI tanks run here.
+
+Connections: a client that sends nothing for 2 s is "lost".
+- 2 humans in the match: the game pauses for everyone for up to 30 s; if the player is back,
+  a countdown resumes play, otherwise the match is abandoned with no winner.
+- 3+ humans: the lost player's tank becomes a ghost (frozen, can't be hit, not solid) for up
+  to 30 s; if they don't return the tank is retired for the rest of the match.
+- A client that reconnects with its session token gets its slot, tank and score back.
 """
 from dataclasses import replace
 import random
+import uuid
 
 import config
 from game.net import protocol
@@ -13,13 +21,16 @@ from game.sim import mapgen
 from game.sim.inputs import NEUTRAL
 from game.version import GAME_VERSION, PROTOCOL_VERSION
 
+FOREVER = 1 << 31
+
 
 class HostPeer:
-    def __init__(self, address, channel):
+    def __init__(self, address, channel, now):
         self.address = address
         self.channel = channel
         self.joined = False
         self.name = "?"
+        self.token = None
         self.tank_id = None
         self.queue = {}             # seq -> InputFrame, not yet applied
         self.last_seq = None        # last applied input seq
@@ -29,10 +40,16 @@ class HostPeer:
         self.buffer = 1             # inputs to hold back against jitter (adapts)
         self.refilling = False
         self.calm_ticks = 0
+        self.last_recv = now
+        self.connected = True
+        self.lost_at = None
+        self.retired = False
+        self.unghost = False        # back from ghost mode: solid again once nothing overlaps
 
 
 class HostSession:
-    def __init__(self, transport, mapdata, settings, clock, seed=None):
+    def __init__(self, transport, mapdata, settings, clock, seed=None, lobby=False,
+                 max_humans=4):
         self.transport = transport
         self.clock = clock
         self.mapdata = mapdata
@@ -47,15 +64,37 @@ class HostSession:
         self.roster = {}            # tank_id -> {"name", "color", "is_ai", "level"}
         self.snapshot_every = max(1, round(config.TICK_RATE / config.SNAPSHOT_RATE))
         self.round = 1
-        self.freeze_until = 0       # host tick when the countdown ends
-        self.rules = None           # game rules (single player), or None for a sandbox
+        self.max_humans = max_humans
+        self.state = "lobby" if lobby else "playing"    # lobby / playing / abandoned
+        self.freeze_until = FOREVER if lobby else 0     # host tick when the countdown ends
+        self.paused = False
+        self.pause_deadline = None
+        self.rules = None           # game rules, or None for a sandbox
+        self.host_id = uuid.uuid4().hex[:12]
+        self.frames = 0
 
-    # --- players -------------------------------------------------------------------------
+    # --- queries ---------------------------------------------------------------------------
+    def humans(self, include_retired=False):
+        return [p for p in self.peers.values()
+                if p.joined and (include_retired or not p.retired)]
+
+    def info(self):
+        """Beacon contents for LAN discovery (design doc §4.4)."""
+        return {"game": "Combat", "id": self.host_id, "version": GAME_VERSION,
+                "protocol": PROTOCOL_VERSION, "type": "tank_combat",
+                "size": self.mapdata.size_name, "humans": len(self.humans()),
+                "max_humans": self.max_humans,
+                "ai": sum(1 for r in self.roster.values() if r["is_ai"]),
+                "state": self.state, "port": getattr(self.transport, "port", None)}
+
+    # --- players ---------------------------------------------------------------------------
     def _take_spawn(self):
         return self.free_spawns.pop(0) if self.free_spawns else 0
 
     def add_ai(self, name, input_fn, level=None):
-        tank = self.world.add_tank(config.AI_COLOR, True, self._take_spawn())
+        # AI takes spawns from the end, so humans get left/right (opposite) first
+        spawn = self.free_spawns.pop() if self.free_spawns else 0
+        tank = self.world.add_tank(config.AI_COLOR, True, spawn)
         self.local_inputs[tank.id] = input_fn
         self.roster[tank.id] = {"name": name, "color": config.AI_COLOR, "is_ai": True,
                                 "level": level}
@@ -77,14 +116,24 @@ class HostSession:
             w.buildings, w.spawns = self.mapdata.buildings, self.mapdata.spawns
         w.shells, w.wrecks = [], []
         for t in w.tanks.values():
-            t.x, t.y, t.angle = w.spawns[t.spawn_index]
-            t.prev_x, t.prev_y, t.prev_angle = t.x, t.y, t.angle
-            t.alive, t.hp, t.speed = True, t.vtype.hit_points, 0.0
-            t.reload_ticks, t.shell_in_flight, t.turning = 0, False, 0
+            if t.retired:
+                continue
+            w.respawn(t, w.spawns[t.spawn_index])
         self.round += 1
+        self.state = "playing"
         self.freeze_until = w.tick + round(config.COUNTDOWN_S * config.TICK_RATE)
         self._broadcast({"t": "round", "round": self.round, "seed": self.mapdata.seed,
                          "start_tick": self.freeze_until})
+
+    def to_lobby(self):
+        self.state = "lobby"
+        self.freeze_until = FOREVER
+        w = self.world
+        w.shells, w.wrecks = [], []
+        for t in w.tanks.values():
+            if not t.retired:
+                w.respawn(t, w.spawns[t.spawn_index])
+        self._broadcast({"t": "lobby"})
 
     def _roster_json(self):
         return {str(k): v for k, v in self.roster.items()}
@@ -92,16 +141,28 @@ class HostSession:
     def _peer(self, address):
         p = self.peers.get(address)
         if p is None:
-            p = HostPeer(address, ReliableChannel(self.transport, address, self.clock))
+            p = HostPeer(address, ReliableChannel(self.transport, address, self.clock),
+                         self.clock())
             self.peers[address] = p
         return p
 
     def _broadcast(self, msg):
         for p in self.peers.values():
-            if p.joined:
+            if p.joined and not p.retired:
                 p.channel.send(msg)
 
-    # --- receiving -----------------------------------------------------------------------
+    def _welcome(self, peer):
+        md = self.mapdata
+        peer.channel.send({"t": "welcome", "tank_id": peer.tank_id, "token": peer.token,
+                           "seed": md.seed, "size": md.size_name,
+                           "reload_s": self.world.settings.reload_s, "tick": self.world.tick,
+                           "round": self.round, "start_tick": self.freeze_until,
+                           "state": self.state})
+        peer.channel.send({"t": "roster", "roster": self._roster_json()})
+        if self.rules is not None and hasattr(self.rules, "welcome"):
+            self.rules.welcome(self, peer)
+
+    # --- receiving -------------------------------------------------------------------------
     def _on_message(self, peer, msg):
         if msg.get("t") != "hello" or peer.joined:
             return
@@ -110,26 +171,41 @@ class HostSession:
                                f"Version mismatch: host has {GAME_VERSION}, "
                                f"you have {msg.get('version')}"})
             return
-        if not self.free_spawns:
+        token = msg.get("token")
+        old = next((p for p in self.peers.values()
+                    if token and p.token == token and p is not peer and p.joined), None)
+        if old is not None:                     # reconnect from a new address
+            if old.retired:
+                peer.channel.send({"t": "reject", "reason": "You left this match"})
+                return
+            del self.peers[old.address]
+            peer.joined, peer.name, peer.token, peer.tank_id = True, old.name, token, old.tank_id
+            self._welcome(peer)
+            self._on_back(peer)                 # unpause / leave ghost mode
+            return
+        if self.state != "lobby" and self.rules is not None and \
+                getattr(self.rules, "needs_lobby", False):
+            peer.channel.send({"t": "reject", "reason": "Match in progress"})
+            return
+        if not self.free_spawns or len(self.humans()) >= self.max_humans:
             peer.channel.send({"t": "reject", "reason": "Game is full"})
             return
         color = self.free_colors.pop(0)
         tank = self.world.add_tank(color, False, self._take_spawn())
         peer.joined, peer.name, peer.tank_id = True, str(msg.get("name", "Player"))[:16], tank.id
+        peer.token = token or uuid.uuid4().hex
         self.roster[tank.id] = {"name": peer.name, "color": color, "is_ai": False}
-        md = self.mapdata
-        peer.channel.send({"t": "welcome", "tank_id": tank.id, "seed": md.seed,
-                           "size": md.size_name, "reload_s": self.world.settings.reload_s,
-                           "tick": self.world.tick, "round": self.round,
-                           "start_tick": self.freeze_until})
-        self._broadcast({"t": "roster", "roster": self._roster_json()})
+        self._welcome(peer)
+        self.send_roster()
 
     def _receive(self):
+        now = self.clock()
         for address, data in self.transport.poll():
             if not data:
                 continue
             kind = data[0]
             peer = self._peer(address)
+            peer.last_recv = now
             if kind in (protocol.RELIABLE, protocol.ACK):
                 for msg in peer.channel.on_packet(data):
                     self._on_message(peer, msg)
@@ -168,26 +244,102 @@ class HostSession:
         peer.last_input = f
         return f
 
-    # --- tick ----------------------------------------------------------------------------
+    # --- connections -----------------------------------------------------------------------
+    def _check_links(self):
+        now = self.clock()
+        for peer in list(self.peers.values()):
+            if not peer.joined or peer.retired:
+                continue
+            silent = now - peer.last_recv
+            if peer.connected and silent > config.LINK_TIMEOUT_S:
+                peer.connected, peer.lost_at = False, now
+                self._on_lost(peer)
+            elif not peer.connected and silent < config.LINK_TIMEOUT_S:
+                peer.connected = True
+                self._on_back(peer)
+            elif not peer.connected and now - peer.lost_at > config.RECONNECT_WINDOW_S:
+                self._on_gone(peer)
+        if self.paused and now > self.pause_deadline:
+            self.paused = False
+            self.state = "abandoned"
+            self._broadcast({"t": "abandoned"})
+
+    def _on_lost(self, peer):
+        tank = self.world.tanks.get(peer.tank_id)
+        peer.queue.clear()
+        peer.last_input = NEUTRAL
+        if self.state == "lobby":
+            return                              # removed if not back in time
+        if len(self.humans()) <= 2:
+            self.paused = True
+            self.pause_deadline = self.clock() + config.RECONNECT_WINDOW_S
+            self._broadcast({"t": "pause", "name": peer.name,
+                             "seconds": config.RECONNECT_WINDOW_S})
+        elif tank is not None:
+            tank.ghost = True
+            peer.unghost = False
+            self._broadcast({"t": "ghost", "tank": tank.id, "name": peer.name,
+                             "seconds": config.RECONNECT_WINDOW_S})
+
+    def _on_back(self, peer):
+        tank = self.world.tanks.get(peer.tank_id)
+        if self.paused and all(p.connected for p in self.humans()):
+            self.paused = False
+            self.freeze_until = self.world.tick + round(config.COUNTDOWN_S * config.TICK_RATE)
+            self._broadcast({"t": "resume", "start_tick": self.freeze_until})
+        if tank is not None and tank.ghost:
+            peer.unghost = True
+
+    def _on_gone(self, peer):
+        tank = self.world.tanks.get(peer.tank_id)
+        if self.state == "lobby":
+            if tank is not None:
+                del self.world.tanks[tank.id]
+                self.free_spawns.append(tank.spawn_index)
+                self.free_spawns.sort()
+                self.free_colors.append(tank.color)
+            self.roster.pop(peer.tank_id, None)
+            del self.peers[peer.address]
+            self.send_roster()
+            return
+        if self.paused:
+            return                              # the pause deadline abandons the match
+        peer.retired = True
+        if tank is not None:
+            tank.ghost, tank.alive, tank.retired = False, False, True
+        self._broadcast({"t": "left", "tank": peer.tank_id, "name": peer.name})
+
+    # --- tick ------------------------------------------------------------------------------
     def tick(self):
         self._receive()
-        inputs = {}
-        for peer in self.peers.values():
-            if peer.joined:
-                inputs[peer.tank_id] = self._next_input(peer)
-        for tank_id, fn in self.local_inputs.items():
-            inputs[tank_id] = fn(self.world)
-        if self.world.tick < self.freeze_until:
-            inputs = {}                     # countdown: nobody moves yet
-        events = self.world.step(inputs)
-        if events:
-            self._broadcast({"t": "events", "tick": self.world.tick, "events": events})
-        if self.rules is not None:
-            self.rules.on_events(self, events)
-            self.rules.tick(self)
-        if self.world.tick % self.snapshot_every == 0:
+        self._check_links()
+        events = []
+        if not self.paused and self.state != "abandoned":
+            inputs = {}
             for peer in self.peers.values():
-                if peer.joined:
+                if peer.joined and not peer.retired:
+                    f = self._next_input(peer)
+                    tank = self.world.tanks.get(peer.tank_id)
+                    if tank is not None and tank.ghost:
+                        f = NEUTRAL
+                        if peer.unghost and not self.world.tank_overlaps(tank):
+                            tank.ghost, peer.unghost = False, False
+                            self._broadcast({"t": "unghost", "tank": tank.id})
+                    inputs[peer.tank_id] = f
+            for tank_id, fn in self.local_inputs.items():
+                inputs[tank_id] = fn(self.world)
+            if self.world.tick < self.freeze_until:
+                inputs = {}                     # countdown / lobby: nobody moves yet
+            events = self.world.step(inputs)
+            if events:
+                self._broadcast({"t": "events", "tick": self.world.tick, "events": events})
+            if self.rules is not None:
+                self.rules.on_events(self, events)
+                self.rules.tick(self)
+        self.frames += 1
+        if self.frames % self.snapshot_every == 0:  # also a keep-alive while paused
+            for peer in self.peers.values():
+                if peer.joined and not peer.retired:
                     self.transport.send(peer.address, protocol.pack_snapshot(
                         self.world, peer.last_seq, self.round))
         for peer in self.peers.values():

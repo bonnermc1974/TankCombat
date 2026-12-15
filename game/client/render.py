@@ -194,11 +194,19 @@ class Renderer:
             sx, sy = self.to_screen(x, y)
             age = (world.tick - t.last_fire_tick + alpha) / config.TICK_RATE
             recoil = 0.45 * max(0.0, 1.0 - age / 0.25)
-            tankart.draw_tank(surf, sx, sy, a, k, t.color, t.track_l, t.track_r, recoil)
-            if t.id == hud.get("player_id"):
+            if getattr(t, "ghost", False):
+                pulse = 70 + 50 * (0.5 + 0.5 * math.sin(pygame.time.get_ticks() / 180))
+                tankart.draw_tank_alpha(surf, sx, sy, a, k, t.color, pulse,
+                                        track_l=t.track_l, track_r=t.track_r)
+            else:
+                tankart.draw_tank(surf, sx, sy, a, k, t.color, t.track_l, t.track_r, recoil)
+            if t.id == hud.get("player_id") and not getattr(t, "ghost", False):
                 self._reload_arc(surf, world, t, sx, sy)
             else:
                 name = hud.get("names", {}).get(t.id, "AI" if t.is_ai else "")
+                left = hud.get("ghosts", {}).get(t.id)
+                if left is not None:
+                    name = f"{name}  reconnecting {left:.0f}"
                 lbl = self.font.render(name, True, (170, 172, 168))
                 surf.blit(lbl, (sx - lbl.get_width() / 2, sy - (t.hl + 2.2) * k))
             if self.show_boxes:
@@ -285,6 +293,8 @@ class Renderer:
                 sx, sy = self.to_screen(*where)
                 img = self.font_big.render(text, True, (255, 230, 120))
                 surf.blit(img, (sx - img.get_width() / 2, sy - self.scale * 6))
+        if hud.get("lan"):
+            self._draw_lan_center(surf, world, hud, big)
         go = hud.get("game_over")
         if go:
             h = big("GAME OVER", (240, 110, 90), -40)
@@ -292,10 +302,115 @@ class Renderer:
                 PANEL_TEXT, h / 2 + 10, self.font_big)
             big("R  play again", DIM_TEXT, h / 2 + 60, self.font)
 
+    def _panel(self, surf, lines, title=None):
+        """A dark box in the middle of the arena with lines of (text, color)."""
+        font = self.font
+        lh = font.get_linesize()
+        imgs = []
+        if title:
+            imgs.append(self.font_big.render(title, True, (240, 220, 150)))
+        imgs += [font.render(t, True, c) for t, c in lines]
+        w = max(i.get_width() for i in imgs) + 40
+        h = sum(i.get_height() for i in imgs) + 30 + lh // 2
+        box = pygame.Surface((w, h), pygame.SRCALPHA)
+        box.fill((10, 12, 14, 215))
+        bx = self.ox + (self.side_px - w) / 2
+        by = self.oy + (self.side_px - h) / 2
+        surf.blit(box, (bx, by))
+        pygame.draw.rect(surf, (90, 92, 90), (bx, by, w, h), 1)
+        y = by + 15
+        for i, img in enumerate(imgs):
+            if i == 0 and title:                # title centered, lines left-aligned
+                surf.blit(img, (bx + (w - img.get_width()) / 2, y))
+                y += img.get_height() + lh // 2
+            else:
+                surf.blit(img, (bx + 20, y))
+                y += img.get_height()
+
+    def _draw_lan_center(self, surf, world, hud, big):
+        lost = hud.get("link_lost")
+        if lost is not None:
+            left = max(0.0, config.RECONNECT_WINDOW_S - lost)
+            self._panel(surf, [(f"Reconnecting... {left:.0f}", PANEL_TEXT)],
+                        "CONNECTION TO HOST LOST")
+            return
+        if hud.get("paused"):
+            name, left = hud["paused"]
+            self._panel(surf, [(f"Waiting for {name} to reconnect... {left:.0f}", PANEL_TEXT),
+                               ("If they don't, the match is abandoned.", DIM_TEXT)],
+                        "PAUSED")
+            return
+        match = hud.get("match")
+        if match == "abandoned":
+            self._panel(surf, [("The connection was lost and not restored in time.",
+                                PANEL_TEXT), ("No winner.", DIM_TEXT)], "MATCH ABANDONED")
+        elif match == "lobby":
+            lines = []
+            for tid, r in sorted(hud.get("roster", {}).items()):
+                col = tankart.PALETTES[r["color"]][2]
+                what = f"AI level {r.get('level')}" if r["is_ai"] else "player"
+                lines.append((f"{r['name'][:16]:16}  {what}", col))
+            lines.append(("", DIM_TEXT))
+            if hud.get("is_host"):
+                lines.append(("Press Enter to start" if hud.get("can_start")
+                              else "Waiting for another player to join...",
+                              (240, 220, 150) if hud.get("can_start") else DIM_TEXT))
+            else:
+                lines.append(("Waiting for the host to start...", DIM_TEXT))
+            self._panel(surf, lines, "LOBBY")
+        elif match == "over" and hud.get("results"):
+            res = hud["results"]
+            lines = [(f"{'':14}{'wins':>5}{'kills':>7}{'AI':>5}{'deaths':>8}{'hit %':>7}",
+                      DIM_TEXT)]
+            for r in res["rows"]:
+                col = tankart.PALETTES[r["color"]][2]
+                lines.append((f"{r['name'][:13]:14}{r['wins']:>5}{r['kills_human']:>7}"
+                              f"{r['kills_ai']:>5}{r['deaths']:>8}{r['accuracy']:>7}", col))
+            lines.append(("", DIM_TEXT))
+            lines.append(("Enter: back to the lobby" if hud.get("is_host")
+                          else "Waiting for the host...", DIM_TEXT))
+            title = f"{res['winner'].upper()} WINS THE MATCH" if res.get("winner") \
+                else "MATCH OVER"
+            self._panel(surf, lines, title)
+
+    def draw_browser(self, surf, games, selected, ip_text, message, compatible):
+        surf.fill(BG)
+        x, y = self.sw * 0.25, self.sh * 0.12
+        lh = self.font.get_linesize()
+        y += self._text(surf, "JOIN NETWORK GAME", x, y, (230, 220, 190), self.font_big) + lh
+        y += self._text(surf, "Searching the local network for games...", x, y, DIM_TEXT) + lh
+        if not games:
+            y += self._text(surf, "(none found yet)", x, y, DIM_TEXT)
+        for i, (addr, info) in enumerate(games):
+            ok = compatible(info)
+            col = PANEL_TEXT if ok else (110, 110, 110)
+            if i == selected:
+                pygame.draw.rect(surf, (50, 54, 60), (x - 10, y - 2, self.sw * 0.5, lh + 4))
+            status = info.get("state", "?")
+            line = (f"{info.get('host_name', '?')[:16]:16}  {addr[0]}:{addr[1]:<6} "
+                    f"{info.get('size', '?'):7} players {info.get('humans', '?')}/"
+                    f"{info.get('max_humans', '?')}  AI {info.get('ai', 0)}  {status}")
+            if not ok:
+                line += f"   version {info.get('version')} required"
+            y += self._text(surf, line, x, y, col)
+        y += lh * 2
+        y += self._text(surf, "Up/Down select, Enter join", x, y, DIM_TEXT)
+        y += self._text(surf, "Or type an address (e.g. 192.168.1.20 or 192.168.1.20:41971) "
+                        "and press Enter:", x, y, DIM_TEXT)
+        y += self._text(surf, "> " + ip_text + "_", x, y, (240, 220, 150), self.font_big)
+        y += lh
+        if message:
+            y += self._text(surf, message, x, y, (230, 110, 90))
+        self._text(surf, f"Combat v{GAME_VERSION}    Esc quit", x, self.sh - lh * 2, DIM_TEXT)
+
     def draw_waiting(self, surf, client):
         surf.fill(BG)
-        msg = ("Connecting..." if client.state != "rejected"
-               else f"Rejected: {client.reject_reason}")
+        if client.state == "rejected":
+            msg = f"Rejected: {client.reject_reason}"
+        elif client.state == "host_lost":
+            msg = "Host disconnected"
+        else:
+            msg = f"Connecting to {client.host[0] if isinstance(client.host, tuple) else 'host'}..."
         img = self.font_big.render(msg, True, PANEL_TEXT)
         surf.blit(img, ((self.sw - img.get_width()) / 2, (self.sh - img.get_height()) / 2))
 
@@ -325,21 +440,29 @@ class Renderer:
             y += self._text(surf, "COMBAT", x, y, (230, 220, 190), self.font_big) + 4
             y += self._text(surf, f"v{GAME_VERSION}  build step {BUILD_STEP}", x, y,
                             DIM_TEXT) + lh
-            for line in ("W / Up      forward", "S / Down    reverse", "A / Left    turn left",
-                         "D / Right   turn right", "Space       fire", "",
-                         "R    restart this map", "N    new random map",
-                         f"M    map size: {hud.get('map_size', '')}",
-                         f"F2   AI: {hud.get('dummy_mode', '')}",
-                         f"F4   AI level: {hud.get('ai_level', '')}  "
-                         f"(speed x{hud.get('level_mult', 1):.2f}, reload "
-                         f"{world.settings.reload_s / hud.get('level_mult', 1):.1f}s)",
-                         "F8   AI communication: " + ("on" if hud.get("comms") else "off"),
-                         "F5   network simulator preset",
-                         "F6   view as next player",
-                         "F7   targets as remote players: "
-                         + ("on" if hud.get("remote_bots") else "off"),
-                         "F1   collision boxes", "F3   debug overlay", "F11  fullscreen",
-                         "Esc  quit"):
+            mode = hud.get("mode", "single")
+            ai_lines = [f"F2   AI: {hud.get('dummy_mode', '')}",
+                        f"F4   AI level {hud.get('ai_level', '')} "
+                        f"(x{hud.get('level_mult', 1):.2f}, "
+                        f"{world.settings.reload_s / hud.get('level_mult', 1):.1f}s)",
+                        "F8   AI communication: " + ("on" if hud.get("comms") else "off")]
+            lines = ["W / Up      forward", "S / Down    reverse", "A / Left    turn left",
+                     "D / Right   turn right", "Space       fire", ""]
+            if mode == "single":
+                lines += ["R    restart this map", "N    new random map",
+                          f"M    map size: {hud.get('map_size', '')}"] + ai_lines + [
+                          "F5   network simulator preset", "F6   view as next player",
+                          "F7   targets as remote players: "
+                          + ("on" if hud.get("remote_bots") else "off")]
+            elif mode == "host":
+                lines += ["Enter  start match / back to lobby"] + ai_lines + [
+                          "F5   network simulator preset"]
+            else:
+                lines += ["F5   network simulator preset",
+                          "Esc  leave (server list)" if hud.get("address") else ""]
+            lines += ["F1   collision boxes", "F3   debug overlay", "F11  fullscreen",
+                      "Esc  quit"]
+            for line in lines:
                 y += self._text(surf, line, x, y, PANEL_TEXT if line else DIM_TEXT)
 
             # right panel: player status
@@ -363,6 +486,22 @@ class Renderer:
                 else:
                     ry += self._text(surf, "DESTROYED - press R", rx, ry, (230, 110, 90))
             ry += lh
+            if hud.get("lan") and hud.get("mp"):
+                mp = hud["mp"]
+                ry += self._text(surf, f"FIRST TO {mp['rounds_to_win']}", rx, ry,
+                                 (240, 220, 150)) + 2
+                for r in mp["rows"]:
+                    col = tankart.PALETTES[r["color"]][2] if not r["left"] else (100, 100, 100)
+                    kills = r["kills_human"] + r["kills_ai"]
+                    ry += self._text(surf, f"{r['name'][:12]:12} {r['wins']}  "
+                                     f"K{kills} D{r['deaths']}", rx, ry, col)
+                ry += lh
+            if hud.get("lan"):
+                ry += self._text(surf, f"{hud['mode'].upper()}  {hud.get('address') or ''}",
+                                 rx, ry, DIM_TEXT)
+                if hud.get("bot"):
+                    ry += self._text(surf, f"Bot driving (level {hud['bot']})", rx, ry,
+                                     (240, 200, 120))
             if hud.get("single"):
                 sc = hud.get("score") or {}
                 ry += self._text(surf, f"SCORE  {sc.get('score', 0):,}", rx, ry,

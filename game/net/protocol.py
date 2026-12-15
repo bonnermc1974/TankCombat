@@ -45,6 +45,7 @@ def pack_snapshot(world, ack_seq, round_no=1):
     for t in world.tanks.values():
         flags = (1 if t.alive else 0) | (2 if t.is_ai else 0) | (4 if t.shell_in_flight else 0)
         flags |= (8 if t.turning > 0 else 0) | (16 if t.turning < 0 else 0)
+        flags |= (32 if t.ghost else 0) | (64 if t.retired else 0)
         parts.append(_TANK.pack(t.id, flags, COLORS.index(t.color), t.x, t.y, t.angle, t.speed,
                                 t.reload_ticks, max(0, t.last_fire_tick), t.track_l, t.track_r))
     for s in world.shells:
@@ -65,6 +66,7 @@ def unpack_snapshot(data):
         turning = 1 if flags & 8 else (-1 if flags & 16 else 0)
         tanks[tid] = dict(id=tid, alive=bool(flags & 1), is_ai=bool(flags & 2),
                           shell_in_flight=bool(flags & 4), turning=turning, color=COLORS[color],
+                          ghost=bool(flags & 32), retired=bool(flags & 64),
                           x=x, y=y, angle=a, speed=speed, reload_ticks=reload,
                           last_fire_tick=lft, track_l=tl, track_r=tr)
     for _ in range(ns):

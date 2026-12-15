@@ -1,16 +1,15 @@
-"""Runs a host and its clients inside one process over LocalTransport, each link wrapped in the
-network simulator.
+"""Game sessions the app can run. All of them go through the real network code.
 
-- Single player (default): the player against AI tanks run by the host, with the single-player
-  rules (rounds, score, game over).
-- Network test (remote_bots): the target tanks join as *virtual remote players* instead: each
-  is a full client with its own simulated network link, exactly like a second computer would
-  be. No rules: a sandbox for testing the network code on one PC.
+- LocalGame, single player (default): host and player inside one process over LocalTransport,
+  AI tanks run by the host, single-player rules (rounds, score, game over).
+- LocalGame, network test (remote_bots): the target tanks join as *virtual remote players*
+  instead, each a full client with its own simulated network link. No rules: a sandbox.
+- LanHost / LanClient (game.net.lan): real UDP on the LAN.
 """
 import random
 
-from game.ai.brain import AITeam, Brain
 from game.ai import levels
+from game.ai.brain import AITeam, Brain
 from game.net.client import ClientSession
 from game.net.host import HostSession
 from game.net.rules import SinglePlayerRules
@@ -21,38 +20,46 @@ from game.sim.world import Settings
 MODES = ("hunt", "aim", "idle")
 
 
-class LocalGame:
-    def __init__(self, seed, size_name, netcfg: NetSimConfig, clock, remote_bots=False,
-                 ai_level=5, bot_count=3, player_input=None, comms=False):
-        self.clock = clock
-        self.netcfg = netcfg
-        self.remote_bots = remote_bots
+def bot_input(level, seed, everyone=True):
+    """An input function that lets the AI drive a *client's* tank (virtual remote players,
+    and --bot on a LAN client). It runs on that client's own view of the world."""
+    team = AITeam()
+    holder = {}
+
+    def targets(world):
+        me = holder.get("tank")
+        return [t for t in world.tanks.values()
+                if t.id != me and not t.ghost and (everyone or not t.is_ai)]
+
+    def fn(client, seq):
+        b = holder.get("brain")
+        if b is None and client.tank_id is not None:
+            holder["tank"] = client.tank_id
+            b = holder["brain"] = Brain(client.tank_id, level, team, seed=seed,
+                                        targets_fn=targets)
+        if b is None or client.world is None:
+            return None
+        return b.get_input(client.world, "hunt")
+    fn.holder = holder
+    return fn
+
+
+class GameSession:
+    """What the app needs from any session, plus host-side AI management."""
+    host = None
+    player = None
+    clients = ()
+    remote_bots = False
+    lan = False
+
+    def _init_ai(self, ai_level, comms, ai_count):
         self.ai_level = ai_level
+        self.ai_count = ai_count
         self.mode_index = 0
-        self.hub = LocalHub()
-        self.mapdata = mapgen.generate(seed, size_name)
-        rng = random.Random(seed)
-        self.host = HostSession(self._link("host", rng), self.mapdata, Settings(), clock,
-                                seed=seed)
-        self.player = ClientSession(self._link("player", rng), "host", "You", clock,
-                                    player_input)
-        self.clients = [self.player]
         self.team = AITeam(comms=comms)
         self.brains = {}
-        self.bot_count = bot_count
         self._ai_added = False
-        if remote_bots:
-            for i in range(1, bot_count + 1):
-                self.clients.append(ClientSession(self._link(f"bot{i}", rng), "host",
-                                                  f"Remote {i}", clock, self._bot_input(i)))
-        else:
-            self.host.rules = SinglePlayerRules("player", comms, seed=seed)
 
-    def _link(self, address, rng):
-        return SimulatedTransport(LocalTransport(self.hub, address), self.netcfg, self.clock,
-                                  seed=rng.randrange(1 << 30))
-
-    # --- AI ------------------------------------------------------------------------------
     @property
     def mode(self):
         return MODES[self.mode_index]
@@ -61,8 +68,72 @@ class LocalGame:
     def comms(self):
         return self.team.comms
 
-    def _bot_input(self, index):
-        """A virtual remote player: the AI brain running on that client's own view."""
+    def _add_host_ai(self):
+        for i in range(1, self.ai_count + 1):
+            holder = {}
+
+            def fn(world, holder=holder):
+                return holder["brain"].get_input(world, self.mode)
+            tank = self.host.add_ai(f"AI {i}", fn, self.ai_level)
+            b = Brain(tank.id, self.ai_level, self.team, seed=i * 7919)
+            b.apply_level_to_tank(tank)
+            holder["brain"] = self.brains[i] = b
+        self._ai_added = True
+
+    def set_ai_level(self, level):
+        self.ai_level = level
+        if self.host is None:
+            return
+        for b in self.brains.values():
+            b.set_level(level)
+            t = self.host.world.tanks.get(b.tank_id)
+            if t is not None and t.is_ai:
+                b.apply_level_to_tank(t)
+        for r in self.host.roster.values():
+            if r["is_ai"]:
+                r["level"] = level
+        self.host.send_roster()
+        if isinstance(self.host.rules, SinglePlayerRules):
+            self.host.rules.send_score(self.host)
+
+    def set_comms(self, on):
+        self.team.comms = on
+        if isinstance(getattr(self.host, "rules", None), SinglePlayerRules):
+            self.host.rules.comms = on
+            self.host.rules.send_score(self.host)
+
+    def level_mult(self):
+        return levels.params(self.ai_level).mult
+
+    def close(self):
+        pass
+
+
+class LocalGame(GameSession):
+    def __init__(self, seed, size_name, netcfg: NetSimConfig, clock, remote_bots=False,
+                 ai_level=5, bot_count=3, player_input=None, comms=False):
+        self.clock = clock
+        self.netcfg = netcfg
+        self.remote_bots = remote_bots
+        self._init_ai(ai_level, comms, 0 if remote_bots else bot_count)
+        self.hub = LocalHub()
+        self.mapdata = mapgen.generate(seed, size_name)
+        rng = random.Random(seed)
+        self.host = HostSession(self._link("host", rng), self.mapdata, Settings(), clock,
+                                seed=seed)
+        self.player = ClientSession(self._link("player", rng), "host", "You", clock,
+                                    player_input)
+        self.clients = [self.player]
+        if remote_bots:
+            for i in range(1, bot_count + 1):
+                self.clients.append(ClientSession(self._link(f"bot{i}", rng), "host",
+                                                  f"Remote {i}", clock,
+                                                  self._remote_bot(i)))
+        else:
+            self.host.rules = SinglePlayerRules("player", comms, seed=seed)
+
+    def _remote_bot(self, index):
+        """Virtual remote player: hunts only the real player."""
         team = AITeam()
 
         def fn(client, seq):
@@ -77,42 +148,16 @@ class LocalGame:
             return b.get_input(client.world, self.mode)
         return fn
 
-    def _add_host_ai(self):
-        for i in range(1, self.bot_count + 1):
-            holder = {}
-
-            def fn(world, holder=holder):
-                return holder["brain"].get_input(world, self.mode)
-            tank = self.host.add_ai(f"AI {i}", fn, self.ai_level)
-            b = Brain(tank.id, self.ai_level, self.team, seed=i * 7919)
-            b.apply_level_to_tank(tank)
-            holder["brain"] = self.brains[i] = b
-        self._ai_added = True
+    def _link(self, address, rng):
+        return SimulatedTransport(LocalTransport(self.hub, address), self.netcfg, self.clock,
+                                  seed=rng.randrange(1 << 30))
 
     def set_ai_level(self, level):
-        self.ai_level = level
-        for b in self.brains.values():
-            b.set_level(level)
-            t = self.host.world.tanks.get(b.tank_id)
-            if t is not None and t.is_ai:
-                b.apply_level_to_tank(t)
-        for tid, r in self.host.roster.items():
-            if r["is_ai"]:
-                r["level"] = level
-        self.host.send_roster()
-        if self.host.rules:
-            self.host.rules.send_score(self.host)
+        super().set_ai_level(level)
+        if self.remote_bots:
+            for b in self.brains.values():
+                b.set_level(level)
 
-    def set_comms(self, on):
-        self.team.comms = on
-        if self.host.rules:
-            self.host.rules.comms = on
-            self.host.rules.send_score(self.host)
-
-    def level_mult(self):
-        return levels.params(self.ai_level).mult
-
-    # --- tick ----------------------------------------------------------------------------
     def tick(self):
         self.player.connect()
         for c in self.clients:

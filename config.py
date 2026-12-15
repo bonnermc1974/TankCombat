@@ -43,8 +43,12 @@ WRECK_FADE_S = 2.0
 SNAPSHOT_RATE = 30             # host -> client state updates per second
 INTERP_DELAY_TICKS = 6         # remote tanks are drawn this far in the past (100 ms)
 HOST_INPUT_BUFFER_MAX = 4      # if more client inputs queue up than this, the host catches up
+LINK_TIMEOUT_S = 2.0           # no packets this long = connection lost (design doc §4.7)
+RECONNECT_WINDOW_S = 30.0      # pause / ghost time allowed for a reconnect
+DEFAULT_ROUNDS_TO_WIN = 5
 COUNTDOWN_S = 3.0              # 3-2-1 before each round; inputs are ignored until it ends
-ROUND_CLEAR_S = 2.5            # pause after the last AI tank is destroyed
+ROUND_CLEAR_S = 2.5
+AI_RESPAWN_S = (5.0, 20.0)     # multiplayer: AI tanks come back after a random delay            # pause after the last AI tank is destroyed
 DISCOVERY_PORT = 41970
 GAME_PORT = 41971
 
