@@ -489,6 +489,22 @@ class App:
                 self._pause()
             elif action == "select" and self._game_over_or_results():
                 self._confirm()
+            elif action in ("left", "right") and self._in_lobby():
+                self._cycle_vehicle(1 if action == "right" else -1)
+
+    def _in_lobby(self):
+        g = self.game
+        return g is not None and self.mode in ("host", "join") and \
+            g.player.match == "lobby" and g.player.tank_id is not None
+
+    def _cycle_vehicle(self, step):
+        """Lobby: Left/Right picks your tank; remembered for next time."""
+        order = vehicles.ORDER
+        i = order.index(vehicles.valid(self.settings.vehicle))
+        self.settings.vehicle = order[(i + step) % len(order)]
+        self.settings.save()
+        self.game.player.change_vehicle(self.settings.vehicle)
+        self.sounds.ui()
 
     def _game_over_or_results(self):
         g = self.game
@@ -575,6 +591,8 @@ class App:
             g.set_comms(not g.comms)
         elif k in (pygame.K_RETURN, pygame.K_KP_ENTER):
             self._confirm()
+        elif k in (pygame.K_LEFT, pygame.K_RIGHT) and self._in_lobby():
+            self._cycle_vehicle(1 if k == pygame.K_RIGHT else -1)
         elif self.mode == "single":
             if k == pygame.K_F7:
                 self.remote_bots = not self.remote_bots

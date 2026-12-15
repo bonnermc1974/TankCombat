@@ -403,11 +403,17 @@ class Renderer:
                         "MATCH ABANDONED")
         elif match == "lobby":
             lines = []
+            me = hud.get("player_id")
             for tid, r in sorted(hud.get("roster", {}).items()):
                 col = tankart.PALETTES[r["color"]][2]
                 what = f"AI level {r.get('level')}" if r["is_ai"] else "player"
-                lines.append((f"{r['name'][:16]:16}  {what}", col))
+                tank = vehicles.get(r.get("vehicle", vehicles.DEFAULT)).name
+                if str(tid) == str(me):
+                    tank = f"< {tank} >"
+                    what = "you"
+                lines.append((f"{r['name'][:16]:16}  {what:11}  {tank}", col))
             lines.append(("", DIM_TEXT))
+            lines.append(("Left / Right: choose your tank", (240, 220, 150)))
             if hud.get("is_host"):
                 lines.append(("Press Enter to start" if hud.get("can_start")
                               else "Waiting for another player to join...",

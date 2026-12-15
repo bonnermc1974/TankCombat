@@ -210,8 +210,8 @@ Choosing **Single Player** or **Host Network Game** opens the setup screen. Ever
 ### 5.3 Join Network Game
 
 - The server list (§4.4) and **Join by IP**.
-- Before joining, the player sets their **name** and **vehicle** (drop-down, Main Battle Tank only for now). The host assigns colors (§6.1).
-- After joining, the client sees the **host lobby** read-only: the host's settings, the players joined, and their ready status.
+- Before joining, the player can set their **vehicle** on the server list (Left/Right). The host assigns colors (§6.1).
+- **In the lobby, every player (host and clients) picks their tank with Left/Right** (D-pad on a gamepad) until the host starts the match (D43). The lobby lists each player's tank, and the choice is remembered for next time.
 
 ### 5.4 Host lobby
 
@@ -582,6 +582,7 @@ Everything is saved to `%APPDATA%\Combat\settings.json` and remembered between r
 | D40 | Tank destroyer | No turret; the Small tank's hull size, Medium speed, 200 damage, 1.2× reload, 90°/s hull turning. Armor 68 instead of the requested 75, so a Small kills it in 2 hits as intended (2 × 34 = 68; 75 would take 3). Duels 42–64% against every tank. |
 | D41 | Easier AI levels | Playtest: above level 5 nearly unplayable, level 10 unplayable. Level 1 and level 10 are both 25% easier (accuracy 7.5% … 74%, speed/turn/reload ×0.375 … ×0.94, reaction and dodging 25% weaker), with a straight line in between. Points per kill are unchanged (1000 × level). |
 | D42 | Progressive AI levels | Single player option, on by default: every AI tank starts at level 1 and goes up one level per round, to 10. Off uses the per-tank levels from setup. Hosted games keep fixed levels. |
+| D43 | Choosing a tank in the lobby | Playtest: joining players never saw a tank choice (it was one line on the server list, and `--join` skips that screen). Left/Right in the lobby now changes your tank for everyone, host included; the host ignores changes once the match starts. |
 
 ## 16. Open questions
 

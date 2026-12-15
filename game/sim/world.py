@@ -246,6 +246,13 @@ class World:
                 return True
         return False
 
+    def set_vehicle(self, tank, vehicle_id):
+        """Swap a tank's type (lobby choice): full hit points, turret straight."""
+        tank.vtype = vehicles.get(vehicle_id)
+        tank.hp = tank.vtype.hit_points
+        tank.turret = tank.prev_turret = 0.0
+        tank.reload_ticks, tank.shell_in_flight = 0, False
+
     def respawn(self, tank, spawn):
         x, y, a = spawn
         tank.x, tank.y, tank.angle = x, y, a

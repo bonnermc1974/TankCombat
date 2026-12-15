@@ -100,6 +100,12 @@ class ClientSession:
                                "protocol": PROTOCOL_VERSION, "token": self.token,
                                "vehicle": self.vehicle})
 
+    def change_vehicle(self, vehicle):
+        """Ask the host for another tank (only works in the lobby)."""
+        self.vehicle = vehicle
+        if self.tank_id is not None:
+            self.channel.send({"t": "vehicle", "vehicle": vehicle})
+
     # --- receiving -------------------------------------------------------------------------
     def _on_message(self, msg):
         t = msg.get("t")

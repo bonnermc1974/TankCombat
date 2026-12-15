@@ -56,6 +56,7 @@ two copies on one PC with their own settings.
 
 ```
 python main.py --host                    # host: wait in the lobby, press Enter to start
+#   in the lobby, every player picks their tank with Left/Right
 python main.py --join                    # client: pick a game from the list (or type an IP)
 python main.py --join 192.168.1.20       # client: join a host directly
 ```

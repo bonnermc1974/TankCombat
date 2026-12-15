@@ -176,6 +176,9 @@ class HostSession:
 
     # --- receiving -------------------------------------------------------------------------
     def _on_message(self, peer, msg):
+        if msg.get("t") == "vehicle" and peer.joined:
+            self._change_vehicle(peer, msg.get("vehicle"))
+            return
         if msg.get("t") != "hello" or peer.joined:
             return
         if msg.get("version") != GAME_VERSION or msg.get("protocol") != PROTOCOL_VERSION:
@@ -213,6 +216,16 @@ class HostSession:
         self._welcome(peer)
         self.send_roster()
         log.info("%s joined from %s as %s", peer.name, peer.address, color)
+
+    def _change_vehicle(self, peer, vehicle):
+        """A player picks another tank in the lobby (ignored once the match runs)."""
+        tank = self.world.tanks.get(peer.tank_id)
+        if self.state != "lobby" or tank is None or vehicle not in vehicles.VEHICLES:
+            return
+        self.world.set_vehicle(tank, vehicle)
+        self.roster[tank.id]["vehicle"] = vehicle
+        self.send_roster()
+        log.info("%s switched to %s", peer.name, vehicle)
 
     def _receive(self):
         now = self.clock()

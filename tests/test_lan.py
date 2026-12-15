@@ -79,6 +79,26 @@ class LobbyTests(unittest.TestCase):
         self.assertEqual(third.state, "rejected")
         self.assertIn("in progress", third.reject_reason)
 
+    def test_players_choose_their_tank_in_the_lobby(self):
+        m = Match(2)
+        c = m.clients[1]
+        c.change_vehicle("td")
+        c.change_vehicle("bogus")                       # unknown ids are ignored
+        m.run(0.5)
+        tank = m.host.world.tanks[c.tank_id]
+        self.assertEqual(tank.vtype.id, "td")
+        self.assertEqual(tank.hp, 68)
+        self.assertEqual(m.host.roster[c.tank_id]["vehicle"], "td")
+        # every client sees the choice: in the roster and in its copy of the world
+        for other in m.clients:
+            self.assertEqual(other.roster[c.tank_id]["vehicle"], "td")
+            self.assertEqual(other.world.tanks[c.tank_id].vtype.id, "td")
+        # once the match runs, the choice is locked
+        self.assertTrue(m.start())
+        c.change_vehicle("large")
+        m.run(0.5)
+        self.assertEqual(m.host.world.tanks[c.tank_id].vtype.id, "td")
+
     def test_leaving_the_lobby_frees_the_slot(self):
         m = Match(3)
         m.offline.add(2)
