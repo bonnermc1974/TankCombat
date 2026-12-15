@@ -187,6 +187,21 @@ class DisconnectTests(unittest.TestCase):
         self.assertTrue(m.clients[0].frozen())
 
 
+class InputQueueTests(unittest.TestCase):
+    def test_catching_up_over_skipped_fire_presses_terminates(self):
+        """Regression: a burst of late inputs where a skipped one held fire froze the host
+        (`fire or queue.pop()` short-circuited, so the loop never shrank the queue)."""
+        from game.net.host import HostPeer
+        m = Match(1)
+        peer = HostPeer("x", None, 0.0)
+        for seq in range(1, 200):
+            peer.queue[seq] = InputFrame(seq, 1, 0, seq % 3 == 0)
+        f = m.host._next_input(peer)
+        self.assertTrue(f.fire)                     # the skipped fire press is kept
+        self.assertLessEqual(len(peer.queue), peer.buffer + config.HOST_INPUT_BUFFER_MAX)
+        self.assertGreater(peer.skipped, 0)
+
+
 class MultiplayerRulesTests(unittest.TestCase):
     def test_last_human_standing_wins_rounds_and_match(self):
         m = Match(2, rounds=2)

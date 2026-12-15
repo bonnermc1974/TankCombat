@@ -246,7 +246,8 @@ class HostSession:
         fire = False
         # too far behind (a burst arrived after a stall): skip ahead, keeping any fire press
         while len(seqs) > peer.buffer + config.HOST_INPUT_BUFFER_MAX:
-            fire = fire or peer.queue.pop(seqs.pop(0)).fire
+            skipped = peer.queue.pop(seqs.pop(0))   # pop first: `fire or pop()` would
+            fire = fire or skipped.fire             # short-circuit and loop forever
             peer.skipped += 1
         seq = seqs[0]
         f = peer.queue.pop(seq)

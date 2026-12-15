@@ -19,6 +19,44 @@ def _jitter(rng, c, amount):
     return tuple(max(0, min(255, v + d)) for v in c)
 
 
+# --- grain -------------------------------------------------------------------------------
+# A small noise texture made once per run and blended over large areas in one blit. This
+# replaced per-pixel loops that made a map take ~1 s to draw on slower machines.
+_GRAIN = {}
+
+
+def _grain_tiles(size=96):
+    if "dark" not in _GRAIN:
+        rng = random.Random(1234)
+        dark = pygame.Surface((size, size))
+        lite = pygame.Surface((size, size))
+        dark.fill((255, 255, 255))
+        lite.fill((0, 0, 0))
+        for _ in range(size * size // 3):
+            v = rng.randint(200, 250)
+            dark.set_at((rng.randrange(size), rng.randrange(size)), (v, v, v))
+        for _ in range(size * size // 6):
+            v = rng.randint(6, 26)
+            lite.set_at((rng.randrange(size), rng.randrange(size)), (v, v, v))
+        _GRAIN["dark"], _GRAIN["lite"] = dark, lite
+    return _GRAIN["dark"], _GRAIN["lite"]
+
+
+def apply_grain(surf, rect=None, strength=1):
+    """Darken and lighten random pixels across `rect` (default: the whole surface)."""
+    dark, lite = _grain_tiles()
+    rect = pygame.Rect(rect) if rect else surf.get_rect()
+    tw, th = dark.get_size()
+    clip = surf.get_clip()
+    surf.set_clip(rect.clip(clip) if clip else rect)
+    for _ in range(strength):
+        for y in range(rect.top, rect.bottom, th):
+            for x in range(rect.left, rect.right, tw):
+                surf.blit(dark, (x, y), special_flags=pygame.BLEND_RGB_MULT)
+                surf.blit(lite, (x, y), special_flags=pygame.BLEND_RGB_ADD)
+    surf.set_clip(clip)
+
+
 # --- ground ------------------------------------------------------------------------------
 
 GROUND_PATCHES = [(118, 102, 78), (98, 94, 86), (128, 114, 88), (108, 96, 76), (90, 88, 82)]
@@ -42,11 +80,7 @@ def draw_ground(surf, rng, k, buildings):
     surf.blit(_soft_noise(rng, side, side // 14 + 3, GROUND_PATCHES, 70), (0, 0))
 
     # fine grain
-    for _ in range(side * side // 45):
-        x, y = rng.randrange(side), rng.randrange(side)
-        c = surf.get_at((x, y))
-        f = rng.uniform(0.82, 1.12)
-        surf.set_at((x, y), _shade(c[:3], f))
+    apply_grain(surf)
 
     # worn asphalt seams / cracks
     for _ in range(int(side * side / (k * k) / 120)):
@@ -266,9 +300,7 @@ def _roof_flat(surf, r, k, rng):
     tar = _jitter(rng, (72, 72, 74), 6)
     pygame.draw.rect(surf, tar, r)
     # gravel speckle
-    for _ in range(int(r.w * r.h / 6)):
-        x, y = rng.randrange(r.x, r.right), rng.randrange(r.y, r.bottom)
-        surf.set_at((x, y), _jitter(rng, (96, 94, 90), 14))
+    apply_grain(surf, r, strength=2)
     # parapet
     p = max(2, int(k * 0.6))
     pygame.draw.rect(surf, (126, 124, 118), r, p)
