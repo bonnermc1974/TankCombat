@@ -9,7 +9,7 @@ import struct
 import config
 from game.sim.inputs import SIZE as INPUT_SIZE, InputFrame
 
-INPUT, SNAPSHOT, RELIABLE, ACK = 1, 2, 3, 4
+INPUT, SNAPSHOT, RELIABLE, ACK, PING, PONG = 1, 2, 3, 4, 5, 6
 
 COLORS = tuple(config.HUMAN_COLORS) + (config.AI_COLOR,)
 NO_ACK = 0xFFFFFFFF
@@ -81,6 +81,16 @@ def unpack_snapshot(data):
     return {"tick": tick, "ack": None if ack == NO_ACK else ack, "round": round_no,
             "tanks": tanks,
             "shells": shells, "wrecks": wrecks}
+
+
+# --- ping (pure network round trip, design doc: latency notes) -------------------------------
+
+def pack_ping(t):
+    return struct.pack("<Bd", PING, t)
+
+
+def unpack_ping(data):
+    return struct.unpack_from("<d", data, 1)[0]
 
 
 # --- reliable channel framing --------------------------------------------------------------

@@ -89,6 +89,8 @@ class Shell:
     damage: float
     prev_x: float = 0.0
     prev_y: float = 0.0
+    ox: float = 0.0                 # where it was fired from (for "longest hit")
+    oy: float = 0.0
 
 
 @dataclass
@@ -296,7 +298,7 @@ class World:
         vx = math.cos(t.angle) * t.vtype.shell_speed
         vy = math.sin(t.angle) * t.vtype.shell_speed
         shell = Shell(self._new_id(), t.id, tip_x, tip_y, vx, vy, t.vtype.shell_damage,
-                      tip_x, tip_y)
+                      tip_x, tip_y, t.x, t.y)
         # Muzzle pressed against something: resolve the barrel segment immediately.
         hit = self._first_hit(shell, t.x, t.y, tip_x, tip_y)
         if hit is not None:
@@ -386,7 +388,8 @@ class World:
         if kind == "tank":
             obj.hp -= s.damage
             events.append({"type": "hit_tank", "x": s.x, "y": s.y, "tank": obj.id,
-                           "by": s.owner, "shell": s.id, "owner": s.owner})
+                           "by": s.owner, "shell": s.id, "owner": s.owner,
+                           "dist": math.hypot(obj.x - s.ox, obj.y - s.oy)})
             if obj.hp <= 0 and obj.alive:
                 self._destroy_tank(obj, s.owner, events)
         else:

@@ -80,6 +80,9 @@ class ClientSession:
         self.mp = None                    # multiplayer scoreboard
         self.results = None               # match results
         self.left = {}                    # tank id -> name of players who left
+        self.net_rtt = None               # pure network round trip (ping/pong)
+        self.next_ping = 0.0
+        self.snapshots_in = 0
 
     def connect(self):
         """Send HELLO (resent by the reliable channel until the host answers)."""
@@ -289,14 +292,20 @@ class ClientSession:
                 for msg in self.channel.on_packet(data):
                     self._on_message(msg)
             elif kind == protocol.SNAPSHOT and self.state == "playing":
+                self.snapshots_in += 1
                 self._on_snapshot(protocol.unpack_snapshot(data))
+            elif kind == protocol.PONG:
+                sample = self.clock() - protocol.unpack_ping(data)
+                self.net_rtt = sample if self.net_rtt is None else \
+                    self.net_rtt * 0.8 + sample * 0.2
 
     # --- tick ------------------------------------------------------------------------------
     def stats(self):
         snap_age = None
         if self.snapshots and self.offset is not None:
             snap_age = (self.host_tick_now() - self.snapshots[-1]["tick"]) / config.TICK_RATE
-        return (f"{self.name}: {self.state}/{self.match} ping "
+        return (f"{self.name}: {self.state}/{self.match} net "
+                f"{'-' if self.net_rtt is None else round(self.net_rtt * 1000)} ms, input lag "
                 f"{'-' if self.rtt is None else round(self.rtt * 1000)} ms, corrections "
                 f"{self.corrections}, pending {len(self.pending)}, last snapshot "
                 f"{'-' if snap_age is None else round(snap_age * 1000)} ms ago, unacked "
@@ -326,6 +335,9 @@ class ClientSession:
         if lost is not None and lost > config.RECONNECT_WINDOW_S + 5 and \
                 self.state == "playing":
             self.state = "host_lost"
+        if self.connected and now >= self.next_ping and self.state != "rejected":
+            self.next_ping = now + 0.5
+            self.transport.send(self.host, protocol.pack_ping(now))
         if self.state == "playing":
             self.seq += 1
             f = self.input_fn(self, self.seq) if self.input_fn else None

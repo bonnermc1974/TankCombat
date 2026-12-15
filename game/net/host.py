@@ -216,6 +216,9 @@ class HostSession:
             if not data:
                 continue
             kind = data[0]
+            if kind == protocol.PING:            # echo at once: pure network round trip
+                self.transport.send(address, bytes([protocol.PONG]) + data[1:])
+                continue
             peer = self._peer(address)
             peer.last_recv = now
             if kind in (protocol.RELIABLE, protocol.ACK):

@@ -37,11 +37,14 @@ class LanHost(GameSession):
     def __init__(self, name, seed, size_name, netcfg, clock, player_input=None, ai_count=0,
                  ai_level=3, comms=False, rounds_to_win=config.DEFAULT_ROUNDS_TO_WIN,
                  reload_s=config.DEFAULT_RELOAD_S, port=config.GAME_PORT,
-                 discovery_port=config.DISCOVERY_PORT, save_results=True):
+                 discovery_port=config.DISCOVERY_PORT, save_results=True, ai_levels=None):
         self.clock = clock
         self.netcfg = netcfg
-        ai_count = max(0, min(2, ai_count))     # at least 2 humans, at most 4 tanks
-        self._init_ai(ai_level, comms, ai_count)
+        if ai_levels is None:
+            ai_levels = [ai_level] * ai_count
+        ai_levels = list(ai_levels)[:2]         # at least 2 humans, at most 4 tanks
+        ai_count = len(ai_levels)
+        self._init_ai(ai_levels, comms)
         rng = random.Random(seed)
         self.udp = bind_game_port(port)
         self.port = self.udp.port
@@ -99,7 +102,7 @@ class LanClient(GameSession):
     def __init__(self, address, name, netcfg, clock, player_input=None):
         self.clock = clock
         self.netcfg = netcfg
-        self._init_ai(1, False, 0)
+        self._init_ai([], False)
         self.address = address
         self.udp = UdpTransport(("0.0.0.0", 0))
         self.player = ClientSession(SimulatedTransport(self.udp, netcfg, clock), address, name,

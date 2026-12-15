@@ -165,7 +165,7 @@ class DisconnectTests(unittest.TestCase):
         rules.on_events(m.host, events)
         m.run(0.2)
         self.assertEqual(rules.state, "round_over")
-        self.assertEqual(rules.stats[m.tank(0).id]["wins"], 1)
+        self.assertEqual(rules.stats.stat(m.tank(0).id)["wins"], 1)
 
     def test_three_players_ghost_retired_after_30s(self):
         m = Match(3)

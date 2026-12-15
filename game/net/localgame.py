@@ -52,9 +52,11 @@ class GameSession:
     remote_bots = False
     lan = False
 
-    def _init_ai(self, ai_level, comms, ai_count):
-        self.ai_level = ai_level
-        self.ai_count = ai_count
+    def _init_ai(self, ai_levels, comms):
+        """ai_levels: one level (1-10) per AI tank, so levels can be mixed."""
+        self.ai_levels = list(ai_levels)
+        self.ai_level = max(self.ai_levels) if self.ai_levels else 1
+        self.ai_count = len(self.ai_levels)
         self.mode_index = 0
         self.team = AITeam(comms=comms)
         self.brains = {}
@@ -69,19 +71,21 @@ class GameSession:
         return self.team.comms
 
     def _add_host_ai(self):
-        for i in range(1, self.ai_count + 1):
+        for i, level in enumerate(self.ai_levels, start=1):
             holder = {}
 
             def fn(world, holder=holder):
                 return holder["brain"].get_input(world, self.mode)
-            tank = self.host.add_ai(f"AI {i}", fn, self.ai_level)
-            b = Brain(tank.id, self.ai_level, self.team, seed=i * 7919)
+            tank = self.host.add_ai(f"AI {i}", fn, level)
+            b = Brain(tank.id, level, self.team, seed=i * 7919)
             b.apply_level_to_tank(tank)
             holder["brain"] = self.brains[i] = b
         self._ai_added = True
 
     def set_ai_level(self, level):
+        """Debug key F4: set every AI tank to one level."""
         self.ai_level = level
+        self.ai_levels = [level] * len(self.ai_levels)
         if self.host is None:
             return
         for b in self.brains.values():
@@ -111,21 +115,27 @@ class GameSession:
 
 class LocalGame(GameSession):
     def __init__(self, seed, size_name, netcfg: NetSimConfig, clock, remote_bots=False,
-                 ai_level=5, bot_count=3, player_input=None, comms=False):
+                 ai_level=5, bot_count=3, player_input=None, comms=False, ai_levels=None,
+                 reload_s=None, name="You"):
         self.clock = clock
         self.netcfg = netcfg
         self.remote_bots = remote_bots
-        self._init_ai(ai_level, comms, 0 if remote_bots else bot_count)
+        if ai_levels is None:
+            ai_levels = [ai_level] * bot_count
+        self.bot_count = len(ai_levels)
+        self._init_ai([] if remote_bots else ai_levels, comms)
+        self.ai_level = max(ai_levels) if ai_levels else ai_level
         self.hub = LocalHub()
         self.mapdata = mapgen.generate(seed, size_name)
         rng = random.Random(seed)
-        self.host = HostSession(self._link("host", rng), self.mapdata, Settings(), clock,
+        settings = Settings(reload_s) if reload_s else Settings()
+        self.host = HostSession(self._link("host", rng), self.mapdata, settings, clock,
                                 seed=seed)
-        self.player = ClientSession(self._link("player", rng), "host", "You", clock,
+        self.player = ClientSession(self._link("player", rng), "host", name, clock,
                                     player_input)
         self.clients = [self.player]
         if remote_bots:
-            for i in range(1, bot_count + 1):
+            for i in range(1, self.bot_count + 1):
                 self.clients.append(ClientSession(self._link(f"bot{i}", rng), "host",
                                                   f"Remote {i}", clock,
                                                   self._remote_bot(i)))

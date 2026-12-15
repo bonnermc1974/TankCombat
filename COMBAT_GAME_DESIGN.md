@@ -545,6 +545,9 @@ Everything is saved to `%APPDATA%\Combat\settings.json` and remembered between r
 | D31 | AI reload | Scales with level like speed: L1 3.0 s … L10 1.2 s at the default 1.5 s. |
 | D32 | Ghosts and rounds | A ghost (disconnected player) doesn't keep a round going and can't win it. Found in the step 5 three-process test, where a ghost held a round open for 24 s. |
 | D33 | LAN testing with one person | `--bot LEVEL` lets the AI drive a networked player. A bot host starts the match itself once no one new has joined for 3 s. |
+| D34 | Step 6 scope | Destructible buildings stay out (D20). Step 6 = menus, setup with a level per AI tank, settings, sound, gamepads, debug overlay, battle results with stats (accuracy, longest hit, distance, streaks, nemesis). |
+| D35 | pygame-ce | The game uses pygame-ce (maintained fork, Python 3.14 wheels; the laptop needed it). |
+| D36 | Version 0.2.0 / protocol 2 | Step 6 changed the wire protocol (ping/pong, hit distance), so mismatched builds are now rejected with a clear message instead of misbehaving. |
 
 ## 16. Open questions
 

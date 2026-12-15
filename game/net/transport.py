@@ -132,10 +132,12 @@ class SimulatedTransport(Transport):
         self.queue = []                    # (due_time, order, peer, data)
         self.counter = itertools.count()
         self.sent = self.dropped = 0
+        self.bytes_out = self.bytes_in = self.packets_in = 0
 
     def send(self, peer, data):
         cfg = self.config
         self.sent += 1
+        self.bytes_out += len(data)
         if not cfg.active:
             self.inner.send(peer, data)
             return
@@ -158,7 +160,10 @@ class SimulatedTransport(Transport):
 
     def poll(self):
         self.flush()
-        return self.inner.poll()
+        got = self.inner.poll()
+        self.packets_in += len(got)
+        self.bytes_in += sum(len(d) for _, d in got)
+        return got
 
     def close(self):
         self.inner.close()

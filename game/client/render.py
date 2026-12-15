@@ -6,7 +6,7 @@ import random
 import pygame
 
 import config
-from game.client import arenaart, tankart
+from game.client import arenaart, tankart, ui
 from game.version import BUILD_STEP, GAME_VERSION
 
 BG = (18, 19, 21)
@@ -43,6 +43,8 @@ class Renderer:
         self.font = pygame.font.SysFont("consolas", max(14, self.sh // 50))
         self.font_big = pygame.font.SysFont("consolas", max(28, self.sh // 16), bold=True)
         self.font_huge = pygame.font.SysFont("consolas", max(48, self.sh // 7), bold=True)
+        self.font_small = pygame.font.SysFont("consolas", max(12, self.sh // 62))
+        self.fonts = {"normal": self.font, "big": self.font_big, "small": self.font_small}
         self._alpha = 1.0
         self.show_boxes = False
         self.show_overlay = False
@@ -276,8 +278,11 @@ class Renderer:
         mx, my = self.ox + self.side_px / 2, self.oy + self.side_px / 2
 
         def big(text, color, y_off=0, font=None):
-            img = (font or self.font_huge).render(text, True, color)
-            shadow = (font or self.font_huge).render(text, True, (0, 0, 0))
+            font = font or self.font_huge
+            if font.size(text)[0] > self.side_px * 0.95:   # long banners: smaller font
+                font = self.font_big
+            img = font.render(text, True, color)
+            shadow = font.render(text, True, (0, 0, 0))
             x, y = mx - img.get_width() / 2, my - img.get_height() / 2 + y_off
             surf.blit(shadow, (x + 3, y + 3))
             surf.blit(img, (x, y))
@@ -286,7 +291,9 @@ class Renderer:
         cd = hud.get("countdown", 0)
         if cd > 0:
             big(str(int(math.ceil(cd))), (255, 230, 150))
-        for text, _, where in hud.get("banners", []):
+        showing_panel = hud.get("game_over") or (hud.get("match") == "over"
+                                                 and hud.get("results"))
+        for text, _, where in ([] if showing_panel else hud.get("banners", [])):
             if where is None:
                 big(text, (255, 230, 150), -self.side_px * 0.15)
             else:
@@ -297,10 +304,16 @@ class Renderer:
             self._draw_lan_center(surf, world, hud, big)
         go = hud.get("game_over")
         if go:
-            h = big("GAME OVER", (240, 110, 90), -40)
-            big(f"Score {go['score']:,}   Kills {go['kills']}   Rounds {go['rounds']}",
-                PANEL_TEXT, h / 2 + 10, self.font_big)
-            big("R  play again", DIM_TEXT, h / 2 + 60, self.font)
+            st = go.get("stats") or {}
+            rank = hud.get("high_score_rank")
+            lines = [(f"Score {go['score']:,}", (240, 220, 150)),
+                     (f"Kills {go['kills']}    Rounds cleared {go['rounds']}", PANEL_TEXT)]
+            if rank:
+                lines.append((f"NEW HIGH SCORE  #{rank}", (120, 230, 120)))
+            if st:
+                lines += [("", DIM_TEXT)] + self._stat_lines(st)
+            lines += [("", DIM_TEXT), ("Enter / A: play again    Esc: menu", DIM_TEXT)]
+            self._panel(surf, lines, "GAME OVER")
 
     def _panel(self, surf, lines, title=None):
         """A dark box in the middle of the arena with lines of (text, color)."""
@@ -363,18 +376,78 @@ class Renderer:
             self._panel(surf, lines, "LOBBY")
         elif match == "over" and hud.get("results"):
             res = hud["results"]
-            lines = [(f"{'':14}{'wins':>5}{'kills':>7}{'AI':>5}{'deaths':>8}{'hit %':>7}",
-                      DIM_TEXT)]
+            lines = [(f"{'':13}{'wins':>5}{'kills':>6}{'AI':>4}{'deaths':>7}{'shots':>6}"
+                      f"{'hit%':>6}{'longest':>8}{'driven':>7}{'streak':>7}", DIM_TEXT)]
             for r in res["rows"]:
-                col = tankart.PALETTES[r["color"]][2]
-                lines.append((f"{r['name'][:13]:14}{r['wins']:>5}{r['kills_human']:>7}"
-                              f"{r['kills_ai']:>5}{r['deaths']:>8}{r['accuracy']:>7}", col))
+                col = tankart.PALETTES[r["color"]][2] if not r.get("left") else DIM_TEXT
+                lines.append((f"{r['name'][:12]:13}{r['wins']:>5}{r['kills_human']:>6}"
+                              f"{r['kills_ai']:>4}{r['deaths']:>7}{r.get('shots', 0):>6}"
+                              f"{r['accuracy']:>6}{r.get('longest_hit', 0):>7.1f}t"
+                              f"{r.get('distance', 0):>6}t{r.get('best_streak', 0):>7}", col))
             lines.append(("", DIM_TEXT))
-            lines.append(("Enter: back to the lobby" if hud.get("is_host")
+            lines.append(("longest = longest hit, driven = distance, in tank lengths (t)",
+                          DIM_TEXT))
+            for r in res["rows"]:
+                extras = []
+                if r.get("nemesis"):
+                    extras.append(f"nemesis {r['nemesis']}")
+                if r.get("favorite_victim"):
+                    extras.append(f"favorite target {r['favorite_victim']}")
+                if extras:
+                    lines.append((f"{r['name'][:12]}: " + ", ".join(extras), DIM_TEXT))
+            lines.append(("", DIM_TEXT))
+            lines.append(("Enter / A: back to the lobby" if hud.get("is_host")
                           else "Waiting for the host...", DIM_TEXT))
             title = f"{res['winner'].upper()} WINS THE MATCH" if res.get("winner") \
                 else "MATCH OVER"
             self._panel(surf, lines, title)
+
+    @staticmethod
+    def _stat_lines(st):
+        out = [(f"Shots {st.get('shots', 0)}   Hits {st.get('hits', 0)}   "
+                f"Accuracy {st.get('accuracy', 0)}%", PANEL_TEXT),
+               (f"Longest hit {st.get('longest_hit', 0):.1f} tank lengths   "
+                f"Best streak {st.get('best_streak', 0)}", PANEL_TEXT),
+               (f"Distance driven {st.get('distance', 0)} tank lengths   "
+                f"Time alive {st.get('time_alive', 0)} s", PANEL_TEXT)]
+        if st.get("nemesis"):
+            out.append((f"Destroyed by {st['nemesis']}", DIM_TEXT))
+        return out
+
+    def draw_menu_screen(self, surf, menu, extra=None):
+        surf.fill(BG)
+        for i, color in enumerate(("red", "blue", "green", "white", "ai")):
+            tankart.draw_tank(surf, self.sw * 0.08, self.sh * (0.18 + i * 0.15),
+                              -math.pi / 2, max(6, self.sh / 110), color, 0.3, 0.3)
+        right = extra is not None and extra[0] == "high scores"
+        width = self.sw * (0.42 if right else 0.55)
+        area = (self.sw * 0.18, self.sh * 0.08, width, self.sh * 0.84)
+        ui.draw_menu(surf, menu, self.fonts, area,
+                     footer="Arrows / D-pad move, Enter / A select, Esc / B back, "
+                            "Left/Right change values. Mouse works too.")
+        if right:
+            x, y = self.sw * 0.66, self.sh * 0.1
+            lh = self.font.get_linesize()
+            y += self._text(surf, "HIGH SCORES", x, y, (240, 220, 150), self.font_big) + 6
+            scores = extra[1]
+            if not scores:
+                self._text(surf, "No scores yet: play single player!", x, y, DIM_TEXT)
+            for i, e in enumerate(scores, start=1):
+                self._text(surf, f"{i:>2}. {e['name'][:12]:12} {e['score']:>9,}", x, y,
+                           PANEL_TEXT if i > 1 else (240, 220, 150))
+                y += lh
+                self._text(surf, f"    {e.get('kills', 0)} kills, {e.get('settings', '')}",
+                           x, y, DIM_TEXT, self.font_small)
+                y += self.font_small.get_linesize() + 2
+
+    def draw_pause(self, surf, menu):
+        shade = pygame.Surface((self.sw, self.sh), pygame.SRCALPHA)
+        shade.fill((0, 0, 0, 150))
+        surf.blit(shade, (0, 0))
+        w = self.side_px * 0.6
+        area = (self.ox + (self.side_px - w) / 2 + 20, self.oy + self.side_px * 0.3, w,
+                self.side_px * 0.5)
+        ui.draw_menu(surf, menu, self.fonts, area)
 
     def draw_browser(self, surf, games, selected, ip_text, message, compatible):
         surf.fill(BG)
@@ -404,7 +477,8 @@ class Renderer:
         y += lh
         if message:
             y += self._text(surf, message, x, y, (230, 110, 90))
-        self._text(surf, f"Combat v{GAME_VERSION}    Esc quit", x, self.sh - lh * 2, DIM_TEXT)
+        self._text(surf, f"Combat v{GAME_VERSION}    Esc / B back", x, self.sh - lh * 2,
+                   DIM_TEXT)
 
     def draw_waiting(self, surf, client):
         surf.fill(BG)
@@ -464,7 +538,7 @@ class Renderer:
                 lines += ["F5   network simulator preset",
                           "Esc  leave (server list)" if hud.get("address") else ""]
             lines += ["F1   collision boxes", "F3   debug overlay", "F11  fullscreen",
-                      "Esc  quit"]
+                      "Esc  menu" + ("   (pad: Start)" if hud.get("pad") else "")]
             for line in lines:
                 y += self._text(surf, line, x, y, PANEL_TEXT if line else DIM_TEXT)
 
@@ -487,7 +561,8 @@ class Renderer:
                     ry += self._text(surf, "LOADED" if ready else "loading...", rx, ry,
                                      DIM_TEXT)
                 else:
-                    ry += self._text(surf, "DESTROYED - press R", rx, ry, (230, 110, 90))
+                    hint = " - press R" if hud.get("remote_bots") else ""
+                    ry += self._text(surf, "DESTROYED" + hint, rx, ry, (230, 110, 90))
             ry += lh
             if hud.get("lan") and hud.get("mp"):
                 mp = hud["mp"]
@@ -507,7 +582,8 @@ class Renderer:
                                      (240, 200, 120))
             if hud.get("single"):
                 sc = hud.get("score") or {}
-                ry += self._text(surf, f"SCORE  {sc.get('score', 0):,}", rx, ry,
+                ry += self._text(surf, "SCORE", rx, ry, DIM_TEXT)
+                ry += self._text(surf, f"{sc.get('score', 0):,}", rx, ry,
                                  (240, 220, 150), self.font_big) + 2
                 ry += self._text(surf, f"Round   {sc.get('round', 1)}", rx, ry, PANEL_TEXT)
                 ry += self._text(surf, f"Kills   {sc.get('kills', 0)}", rx, ry, PANEL_TEXT)
@@ -528,7 +604,9 @@ class Renderer:
             ry += self._text(surf, f"Targets {alive}", rx, ry, DIM_TEXT)
             ry += lh
             ry += self._text(surf, f"Viewing {hud.get('viewing', '')}", rx, ry, PANEL_TEXT)
-            ping = hud.get("ping")
+            ping, net = hud.get("ping"), hud.get("net_rtt")
+            ry += self._text(surf, "Ping      " + ("--" if net is None else f"{net:.0f} ms"),
+                             rx, ry, DIM_TEXT)
             ry += self._text(surf, "Input lag " + ("--" if ping is None else f"{ping:.0f} ms"),
                              rx, ry, DIM_TEXT)
             ry += self._text(surf, f"Corrections {hud.get('corrections', 0)}", rx, ry,
@@ -548,9 +626,32 @@ class Renderer:
             surf.blit(img, (bx + 6, self.oy + self.side_px - bg.get_height() - 4))
 
         if self.show_overlay:
-            lines = [f"fps {hud.get('fps', 0):.0f}", f"tick {world.tick}",
-                     f"ticks/frame {hud.get('ticks_frame', 0)}",
-                     f"shells {len(world.shells)}", f"particles {len(self.particles)}"]
+            fps = hud.get("fps", 0)
+            lines = [f"fps {fps:.0f} ({1000 / fps:.1f} ms)" if fps else "fps --",
+                     f"tick {world.tick}   ticks/frame {hud.get('ticks_frame', 0)}",
+                     f"shells {len(world.shells)}  wrecks {len(world.wrecks)}  "
+                     f"particles {len(self.particles)}"]
+            net = hud.get("net") or {}
+            r = net.get("rates") or {}
+            ping, rtt = hud.get("ping"), hud.get("net_rtt")
+            lines += [
+                "-- network --",
+                "ping (network) " + ("--" if rtt is None else f"{rtt:.0f} ms"),
+                "input lag      " + ("--" if ping is None else f"{ping:.0f} ms") +
+                ("" if ping is None or rtt is None else
+                 f"  (= ping + {max(0, ping - rtt):.0f} ms buffering)"),
+                f"snapshots {r.get('snaps', 0):.0f}/s, newest "
+                + ("--" if net.get("snap_age") is None else f"{net['snap_age']:.0f} ms old"),
+                f"drawn {net.get('interp_ms', 0):.0f} ms in the past, pending inputs "
+                f"{net.get('pending', 0)}, corrections {hud.get('corrections', 0)}",
+                f"in {r.get('pkts_in', 0):.0f} pkt/s {r.get('kb_in', 0):.1f} KB/s   "
+                f"out {r.get('pkts_out', 0):.0f} pkt/s {r.get('kb_out', 0):.1f} KB/s",
+            ]
+            if hud.get("netsim_on"):
+                lines.append(hud.get("netsim", ""))
+            if net.get("peers"):
+                lines.append("-- host: players --")
+                lines += net["peers"]
             oy = self.oy + 6
             for line in lines:
                 img = self.font.render(line, True, (120, 255, 120))

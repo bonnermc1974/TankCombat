@@ -9,6 +9,7 @@ import random
 
 import config
 from game.sim import scoring
+from game.sim.stats import BattleStats
 
 
 class SinglePlayerRules:
@@ -21,6 +22,7 @@ class SinglePlayerRules:
         self.kills = 0
         self.rounds_cleared = 0
         self.clear_at = None
+        self.stats = BattleStats()
 
     def _player_tank(self, host):
         p = host.peers.get(self.player_address)
@@ -44,6 +46,9 @@ class SinglePlayerRules:
         if self.state != "playing":
             return
         player = self._player_tank(host)
+        if player is not None:
+            self.stats.track(player.id)
+            self.stats.on_events(host.world, events)
         for e in events:
             if e["type"] != "tank_destroyed":
                 continue
@@ -59,8 +64,14 @@ class SinglePlayerRules:
                 self.send_score(host)
             elif player is not None and victim.id == player.id:
                 self.state = "over"
+                names = {tid: r.get("name", "?") for tid, r in host.roster.items()}
+                summary = self.stats.summary(player.id, names, config.TANK_LENGTH)
+                levels = sorted((r.get("level") or 1) for r in host.roster.values()
+                                if r["is_ai"])
                 host.broadcast({"t": "game_over", "score": self.score, "kills": self.kills,
-                                "rounds": self.rounds_cleared})
+                                "rounds": self.rounds_cleared, "stats": summary,
+                                "ai_levels": levels, "comms": self.comms,
+                                "reload_s": host.world.settings.reload_s})
 
     def tick(self, host):
         w = host.world
@@ -71,6 +82,8 @@ class SinglePlayerRules:
                 host.start_round()          # same map: just the opening countdown
                 self.send_score(host)
         elif self.state == "playing":
+            if w.tick >= host.freeze_until:
+                self.stats.tick(w)
             if not any(t.alive for t in w.tanks.values() if t.is_ai):
                 self.state = "clear"
                 self.rounds_cleared += 1
