@@ -54,6 +54,10 @@ def main():
             pass
     pygame.mixer.pre_init(22050, -16, 1, 512)
     pygame.init()
+    from game import diag
+    from game.net.lan import default_name
+    log_path = diag.setup(mode, args.name or default_name())
+    print(f"Log: {log_path}")
     try:
         netsim = NetSimConfig.parse(args.netsim) if args.netsim else None
         App(fullscreen=config.FULLSCREEN and not args.windowed, seed=args.seed,
@@ -61,6 +65,7 @@ def main():
             join=args.join or None, name=args.name, bot_level=args.bot, ai_count=args.ai,
             ai_level=args.ai_level, rounds=args.rounds, port=args.port).run()
     finally:
+        diag.shutdown()
         pygame.quit()
 
 

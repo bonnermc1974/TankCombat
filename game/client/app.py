@@ -12,6 +12,7 @@ import time
 import pygame
 
 import config
+from game import diag
 from game.client.input import KeyboardInput
 from game.client.render import Renderer
 from game.net.discovery import DiscoveryClient
@@ -200,7 +201,7 @@ class App:
             self.comms = not self.comms
             g.set_comms(self.comms)
         elif self.mode == "host" and k in (pygame.K_RETURN, pygame.K_KP_ENTER):
-            if g.rules.state == "over":
+            if g.rules.state == "over" or g.host.state == "abandoned":
                 g.back_to_lobby()
             elif g.rules.state == "lobby":
                 g.start()
@@ -279,6 +280,8 @@ class App:
 
     def _bot_host_flow(self, now):
         state = self.game.rules.state
+        if self.game.host.state == "abandoned":
+            state = "over"
         humans = len(self.game.host.humans())
         if humans != self._lobby_count:         # someone joined: give others time to join
             self._lobby_count, self._lobby_since = humans, now
@@ -292,11 +295,23 @@ class App:
                 self.game.back_to_lobby()
 
     # --- loop ------------------------------------------------------------------------------------
+    def _net_stats(self):
+        g = self.game
+        if g is None:
+            return "no game"
+        parts = []
+        if g.host is not None and self.mode != "single":
+            parts.append(g.host.stats())
+        parts += [c.stats() for c in g.clients[:1]]
+        return " | ".join(parts)
+
     def run(self):
         acc = 0.0
         last = time.perf_counter()
+        stats = diag.FrameStats()
         try:
             while self.running:
+                diag.frame_started()
                 now = time.perf_counter()
                 frame_dt = now - last
                 last = now
@@ -316,12 +331,14 @@ class App:
                 ticks = 0
                 if self.mode == "host" and self.bot_level:
                     self._bot_host_flow(now)    # nobody at the keyboard to press Enter
+                t0 = time.perf_counter()
                 while acc >= config.TICK and ticks < config.MAX_TICKS_PER_FRAME:
                     self.game.tick()
                     acc -= config.TICK
                     ticks += 1
                 if ticks == config.MAX_TICKS_PER_FRAME:
                     acc = min(acc, config.TICK)
+                t1 = time.perf_counter()
 
                 client = self.viewed
                 world, events = client.view()
@@ -336,7 +353,12 @@ class App:
                     self.renderer.draw(self.screen, world, acc / config.TICK, frame_dt,
                                        self._hud(client, ticks))
                 pygame.display.flip()
+                stats.frame(now, frame_dt, ticks, t1 - t0, time.perf_counter() - t1,
+                            self._net_stats)
                 self.clock.tick(config.MAX_FPS)
+        except Exception:
+            diag.log.critical("crash in the main loop", exc_info=True)
+            raise
         finally:
             if self.game is not None:
                 self.game.close()

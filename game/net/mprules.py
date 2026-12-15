@@ -7,10 +7,14 @@
   shown to everyone and saved by the host; there is no multiplayer high-score table.
 """
 import datetime
+import logging
 import math
 import random
 
 import config
+
+
+log = logging.getLogger("combat.rules")
 
 
 class MultiplayerRules:
@@ -61,7 +65,7 @@ class MultiplayerRules:
 
     # --- flow -----------------------------------------------------------------------------------
     def can_start(self, host):
-        return self.state in ("lobby", "over") and len(self._humans(host)) >= 2
+        return self.state == "lobby" and host.state == "lobby" and len(self._humans(host)) >= 2
 
     def start_match(self, host):
         if not self.can_start(host):
@@ -76,6 +80,8 @@ class MultiplayerRules:
         self.state = "playing"
         host.start_round()
         self._send_scores(host)
+        log.info("match started: %d players, first to %d", self.match_humans,
+                 self.rounds_to_win)
         return True
 
     def on_events(self, host, events):
@@ -151,6 +157,7 @@ class MultiplayerRules:
         rows = self.scoreboard(host)
         winner = host.roster.get(winner_id, {}).get("name") if winner_id is not None else None
         self.results = {"winner": winner, "rows": rows, "rounds_to_win": self.rounds_to_win}
+        log.info("match over, winner %s", winner)
         host.broadcast({"t": "match_over", **self.results})
         if self.save_fn is not None:
             self.save_fn({"date": datetime.datetime.now().isoformat(timespec="seconds"),

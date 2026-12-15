@@ -11,6 +11,7 @@ Connections: a client that sends nothing for 2 s is "lost".
 - A client that reconnects with its session token gets its slot, tank and score back.
 """
 from dataclasses import replace
+import logging
 import random
 import uuid
 
@@ -22,6 +23,7 @@ from game.sim.inputs import NEUTRAL
 from game.version import GAME_VERSION, PROTOCOL_VERSION
 
 FOREVER = 1 << 31
+log = logging.getLogger("combat.host")
 
 
 class HostPeer:
@@ -124,10 +126,18 @@ class HostSession:
         self.freeze_until = w.tick + round(config.COUNTDOWN_S * config.TICK_RATE)
         self._broadcast({"t": "round", "round": self.round, "seed": self.mapdata.seed,
                          "start_tick": self.freeze_until})
+        log.info("round %d starts, map seed %d", self.round, self.mapdata.seed)
 
     def to_lobby(self):
+        """Back to the lobby (after a match, or an abandoned one). Players who left the
+        match are removed so their slots are free again."""
         self.state = "lobby"
+        self.paused = False
         self.freeze_until = FOREVER
+        for peer in list(self.peers.values()):
+            if peer.joined and peer.retired:
+                self._remove(peer)
+        log.info("back to lobby, %d players", len(self.humans()))
         w = self.world
         w.shells, w.wrecks = [], []
         for t in w.tanks.values():
@@ -167,6 +177,7 @@ class HostSession:
         if msg.get("t") != "hello" or peer.joined:
             return
         if msg.get("version") != GAME_VERSION or msg.get("protocol") != PROTOCOL_VERSION:
+            log.warning("rejected %s: version %s", peer.address, msg.get("version"))
             peer.channel.send({"t": "reject", "reason":
                                f"Version mismatch: host has {GAME_VERSION}, "
                                f"you have {msg.get('version')}"})
@@ -197,6 +208,7 @@ class HostSession:
         self.roster[tank.id] = {"name": peer.name, "color": color, "is_ai": False}
         self._welcome(peer)
         self.send_roster()
+        log.info("%s joined from %s as %s", peer.name, peer.address, color)
 
     def _receive(self):
         now = self.clock()
@@ -263,8 +275,11 @@ class HostSession:
             self.paused = False
             self.state = "abandoned"
             self._broadcast({"t": "abandoned"})
+            log.warning("match abandoned: connection not restored")
 
     def _on_lost(self, peer):
+        log.warning("lost %s %s (silent %.1f s), state=%s", peer.name, peer.address,
+                    self.clock() - peer.last_recv, self.state)
         tank = self.world.tanks.get(peer.tank_id)
         peer.queue.clear()
         peer.last_input = NEUTRAL
@@ -282,6 +297,7 @@ class HostSession:
                              "seconds": config.RECONNECT_WINDOW_S})
 
     def _on_back(self, peer):
+        log.info("%s is back %s", peer.name, peer.address)
         tank = self.world.tanks.get(peer.tank_id)
         if self.paused and all(p.connected for p in self.humans()):
             self.paused = False
@@ -290,21 +306,27 @@ class HostSession:
         if tank is not None and tank.ghost:
             peer.unghost = True
 
+    def _remove(self, peer):
+        tank = self.world.tanks.get(peer.tank_id)
+        if tank is not None:
+            del self.world.tanks[tank.id]
+            self.free_spawns.append(tank.spawn_index)
+            self.free_spawns.sort()
+            self.free_colors.append(tank.color)
+        self.roster.pop(peer.tank_id, None)
+        self.peers.pop(peer.address, None)
+        self.send_roster()
+
     def _on_gone(self, peer):
         tank = self.world.tanks.get(peer.tank_id)
+        log.warning("%s did not reconnect within %.0f s", peer.name, config.RECONNECT_WINDOW_S)
         if self.state == "lobby":
-            if tank is not None:
-                del self.world.tanks[tank.id]
-                self.free_spawns.append(tank.spawn_index)
-                self.free_spawns.sort()
-                self.free_colors.append(tank.color)
-            self.roster.pop(peer.tank_id, None)
-            del self.peers[peer.address]
-            self.send_roster()
+            self._remove(peer)
             return
         if self.paused:
             return                              # the pause deadline abandons the match
         peer.retired = True
+        peer.channel.unacked.clear()
         if tank is not None:
             tank.ghost, tank.alive, tank.retired = False, False, True
         self._broadcast({"t": "left", "tank": peer.tank_id, "name": peer.name})
@@ -343,5 +365,19 @@ class HostSession:
                     self.transport.send(peer.address, protocol.pack_snapshot(
                         self.world, peer.last_seq, self.round))
         for peer in self.peers.values():
-            peer.channel.update()
+            if peer.connected and not peer.retired:
+                peer.channel.update()
         return events
+
+    def stats(self):
+        """One-line summary for the diagnostics log."""
+        parts = [f"host tick {self.world.tick} state {self.state}"
+                 f"{' PAUSED' if self.paused else ''}"]
+        for p in self.peers.values():
+            if not p.joined:
+                continue
+            parts.append(f"{p.name}: {'ok' if p.connected else 'LOST'}"
+                         f"{' retired' if p.retired else ''} buf {p.buffer} "
+                         f"starved {p.starved} skipped {p.skipped} "
+                         f"unacked {len(p.channel.unacked)} resends {p.channel.resends}")
+        return "; ".join(parts)

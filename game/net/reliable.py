@@ -9,6 +9,7 @@ from game.net import protocol
 
 class ReliableChannel:
     RESEND_S = 0.15
+    MAX_RESENDS_PER_UPDATE = 16     # a backlog can't flood the network or stall the frame
 
     def __init__(self, transport, peer, clock):
         self.transport = transport
@@ -48,9 +49,13 @@ class ReliableChannel:
     def update(self):
         """Resend anything not acknowledged in time. Call every tick."""
         now = self.clock()
+        budget = self.MAX_RESENDS_PER_UPDATE
         for seq in sorted(self.unacked):
             entry = self.unacked[seq]
             if now - entry[1] >= self.RESEND_S:
                 entry[1] = now
                 self.resends += 1
                 self.transport.send(self.peer, entry[0])
+                budget -= 1
+                if budget <= 0:
+                    break

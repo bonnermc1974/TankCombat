@@ -343,7 +343,10 @@ class Renderer:
         match = hud.get("match")
         if match == "abandoned":
             self._panel(surf, [("The connection was lost and not restored in time.",
-                                PANEL_TEXT), ("No winner.", DIM_TEXT)], "MATCH ABANDONED")
+                                PANEL_TEXT), ("No winner.", DIM_TEXT), ("", DIM_TEXT),
+                               ("Enter: back to the lobby" if hud.get("is_host")
+                                else "Waiting for the host...", DIM_TEXT)],
+                        "MATCH ABANDONED")
         elif match == "lobby":
             lines = []
             for tid, r in sorted(hud.get("roster", {}).items()):
@@ -408,7 +411,7 @@ class Renderer:
         if client.state == "rejected":
             msg = f"Rejected: {client.reject_reason}"
         elif client.state == "host_lost":
-            msg = "Host disconnected"
+            msg = "Host disconnected  (Esc)"
         else:
             msg = f"Connecting to {client.host[0] if isinstance(client.host, tuple) else 'host'}..."
         img = self.font_big.render(msg, True, PANEL_TEXT)

@@ -42,6 +42,17 @@ Two copies on one PC also work: `python main.py --host --windowed` in one termin
 be on the same subnet for the game list (broadcast); joining by IP works across subnets. Both
 must run the same version of the game, or the host turns the client away with a message.
 
+## Logs
+
+Every run writes a log (the path is printed at startup), the last 20 are kept:
+
+- Windows: `%APPDATA%\Combat\logs`
+- Linux: `~/.local/share/Combat/logs`
+
+They record joins, disconnects, pauses, rounds, a stats line every 10 s (fps, slowest frame,
+network counters), slow frames, any crash with its traceback, and, if the game freezes for more
+than 5 s, the exact place it was stuck. Send the logs from both machines after a problem.
+
 ## Test
 
 ```

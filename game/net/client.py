@@ -8,6 +8,7 @@
 """
 from collections import deque
 from dataclasses import replace
+import logging
 import math
 import uuid
 
@@ -18,6 +19,9 @@ from game.net.reliable import ReliableChannel
 from game.sim import mapgen
 from game.sim.world import Settings, Shell, Tank, World, Wreck
 from game.version import GAME_VERSION, PROTOCOL_VERSION
+
+
+log = logging.getLogger("combat.client")
 
 
 def _lerp(a, b, t):
@@ -87,6 +91,11 @@ class ClientSession:
     # --- receiving -------------------------------------------------------------------------
     def _on_message(self, msg):
         t = msg.get("t")
+        if t in ("welcome", "pause", "resume", "abandoned", "ghost", "unghost", "left",
+                 "match_over", "lobby"):
+            log.info("%s <- %s %s", self.name, t,
+                     {k: v for k, v in msg.items() if k in ("name", "tank", "seconds", "state",
+                                                          "winner", "tank_id")})
         if t == "welcome":
             self.tank_id = msg["tank_id"]
             self.seed, self.size_name = msg["seed"], msg["size"]
@@ -142,6 +151,7 @@ class ClientSession:
         elif t == "reject":
             self.state = "rejected"
             self.reject_reason = msg.get("reason", "")
+            log.warning("%s rejected: %s", self.name, self.reject_reason)
         elif t == "roster":
             self.roster = {int(k): v for k, v in msg["roster"].items()}
         elif t == "events":
@@ -270,6 +280,9 @@ class ClientSession:
             if not data:
                 continue
             self.last_recv = self.clock()
+            if self.link_lost_at is not None:
+                log.warning("%s: host is back after %.1f s", self.name,
+                            self.last_recv - self.link_lost_at)
             self.link_lost_at = None
             kind = data[0]
             if kind in (protocol.RELIABLE, protocol.ACK):
@@ -279,6 +292,16 @@ class ClientSession:
                 self._on_snapshot(protocol.unpack_snapshot(data))
 
     # --- tick ------------------------------------------------------------------------------
+    def stats(self):
+        snap_age = None
+        if self.snapshots and self.offset is not None:
+            snap_age = (self.host_tick_now() - self.snapshots[-1]["tick"]) / config.TICK_RATE
+        return (f"{self.name}: {self.state}/{self.match} ping "
+                f"{'-' if self.rtt is None else round(self.rtt * 1000)} ms, corrections "
+                f"{self.corrections}, pending {len(self.pending)}, last snapshot "
+                f"{'-' if snap_age is None else round(snap_age * 1000)} ms ago, unacked "
+                f"{len(self.channel.unacked)}")
+
     def link_lost_for(self):
         """Seconds since the host went silent (None if the link is fine)."""
         if self.link_lost_at is None:
@@ -297,6 +320,8 @@ class ClientSession:
         if self.state == "playing" and self.last_recv is not None and \
                 self.link_lost_at is None and now - self.last_recv > config.LINK_TIMEOUT_S:
             self.link_lost_at = self.last_recv + config.LINK_TIMEOUT_S
+            log.warning("%s: nothing from the host for %.1f s", self.name,
+                        now - self.last_recv)
         lost = self.link_lost_for()
         if lost is not None and lost > config.RECONNECT_WINDOW_S + 5 and \
                 self.state == "playing":
