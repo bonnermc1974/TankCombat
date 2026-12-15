@@ -5,13 +5,18 @@ you (and, with AI communication on, what its teammates saw).
 States: patrol (wander / look for you), seek (go to where you were seen), engage (you're in
 sight: aim and fire, keep range), cover (hide while reloading). Dodging overrides the throttle
 when a shell is about to hit.
+
+A turreted tank aims with the turret while the hull keeps moving: it closes in or backs off to
+its fighting range, and from level 6 circles sideways so it's harder to hit. Out of a fight
+it points the turret at where it expects you. A tank without a turret (tank destroyer) aims
+by turning the hull, so it stops to shoot.
 """
 import math
 import random
 
 import config
 from game.ai import levels
-from game.ai.aim import Aimer, turn_step
+from game.ai.aim import Aimer, aim_step, turn_step
 from game.ai.nav import NavGrid
 from game.sim import geom
 from game.sim.inputs import InputFrame
@@ -92,6 +97,8 @@ class Brain:
         self.dodge = None           # (shell id, throttle, until tick)
         self.judged = set()         # shell ids already judged for dodging
         self.map_key = None
+        self.strafe_side = self.rng.choice((-1, 1))
+        self.strafe_until = 0
 
     # --- level -------------------------------------------------------------------------
     @property
@@ -302,8 +309,9 @@ class Brain:
         without hitting a wall, wreck or other tank first?"""
         dist = math.hypot(tgt.x - me.x, tgt.y - me.y)
         tip_x, tip_y = me.barrel_tip()
-        ex = me.x + math.cos(me.angle) * (dist + 4)
-        ey = me.y + math.sin(me.angle) * (dist + 4)
+        a = me.aim_angle
+        ex = me.x + math.cos(a) * (dist + 4)
+        ey = me.y + math.sin(a) * (dist + 4)
         probe = _Probe(me.id)
         hit = world._first_hit(probe, tip_x, tip_y, ex, ey)
         if hit is None:
@@ -338,6 +346,61 @@ class Brain:
             return self.unstick_dir, self.unstick_turn
         return None
 
+    # --- turreted tanks: the hull while fighting, the turret while not --------------------------
+    def _lane_clear(self, world, me, x, y):
+        """Can the hull drive straight from here to (x, y)?"""
+        m = me.hl + 1.0
+        if not (m < x < world.size - m and m < y < world.size - m):
+            return False
+        a = math.atan2(y - me.y, x - me.x)
+        hw = me.hw + 0.6
+        ox, oy = -math.sin(a) * hw, math.cos(a) * hw
+        return all(world.line_clear(me.x + s * ox, me.y + s * oy, x + s * ox, y + s * oy)
+                   for s in (-1, 0, 1))
+
+    def _engage_move(self, world, me, tgt, dist):
+        """(throttle, turn) for the hull of a turreted tank in a fight."""
+        p = self.p
+        if not p.keep_range:
+            return 0, 0                         # low levels stop to shoot
+        lo, hi = p.keep_range
+        toward = math.atan2(tgt.y - me.y, tgt.x - me.x)
+        push = self.team.comms and p.level >= 5 and tgt.reload_ticks > 0 and dist > 14
+        if dist > hi or push:
+            return self._steer(world, me, (tgt.x, tgt.y))
+        if dist < lo:
+            back = (me.x - math.cos(toward) * 10, me.y - math.sin(toward) * 10)
+            if self._lane_clear(world, me, *back):
+                return self._steer(world, me, back, arrive=1.0)
+        if not p.strafes:
+            return 0, 0
+        # circle sideways around the target; switch sides now and then, or when blocked
+        if world.tick >= self.strafe_until:
+            self.strafe_side = self.rng.choice((-1, 1))
+            self.strafe_until = world.tick + self.rng.randint(2, 4) * config.TICK_RATE
+        for side in (self.strafe_side, -self.strafe_side):
+            a = toward + side * math.radians(90)
+            pt = (me.x + math.cos(a) * 9, me.y + math.sin(a) * 9)
+            if self._lane_clear(world, me, *pt):
+                self.strafe_side = side
+                return self._steer(world, me, pt, arrive=1.0)
+        return 0, 0
+
+    def _idle_turret(self, world, me):
+        """Out of a fight: point the turret where the target is expected, else forward."""
+        look = None
+        if self.memory is not None:
+            look = self.memory
+        elif self.team.comms and self.target_id in self.team.sightings:
+            look = self.team.sightings[self.target_id]
+        if look is not None:
+            px, py = me.pivot()
+            want = _wrap(math.atan2(look[1] - py, look[0] - px) - me.angle)
+        else:
+            want = 0.0
+        diff = _wrap(want - me.turret)
+        return 0 if abs(diff) < aim_step(me) * 0.55 else (1 if diff > 0 else -1)
+
     # --- main ----------------------------------------------------------------------------------
     def get_input(self, world, mode="hunt"):
         me = world.tanks.get(self.tank_id)
@@ -347,8 +410,10 @@ class Brain:
             tgt = next((t for t in self.targets_fn(world) if t.alive and t.id != me.id), None)
             if tgt is None:
                 return InputFrame(world.tick)
-            turn, fire = self.aimer.update(world, me, tgt, self._visible(world, me, tgt))
-            return InputFrame(world.tick, 0, turn, fire)
+            cmd, fire = self.aimer.update(world, me, tgt, self._visible(world, me, tgt))
+            if me.vtype.has_turret:
+                return InputFrame(world.tick, 0, 0, fire, cmd)
+            return InputFrame(world.tick, 0, cmd, fire)
         jumped = self.last_pos is not None and \
             math.hypot(me.x - self.last_pos[0], me.y - self.last_pos[1]) > 10
         if self.map_key is not world.buildings or jumped:  # new map, or respawned
@@ -364,8 +429,36 @@ class Brain:
                 and self.goal:
             self._set_goal(world, me, self.goal)
 
-        throttle, turn, fire = 0, 0, False
+        throttle, turn, fire, traverse = 0, 0, False, 0
+        turret = me.vtype.has_turret
         tgt = world.tanks.get(self.target_id) if self.target_id is not None else None
+        if self.state == "engage" and tgt is not None and tgt.alive and turret:
+            visible = self._visible(world, me, tgt)
+            dist = math.hypot(tgt.x - me.x, tgt.y - me.y)
+            throttle, turn = self._engage_move(world, me, tgt, dist)
+            override = self._dodge(world, me), self._unstuck(world, me, throttle, turn)
+            if override[0] is not None:
+                throttle = override[0]
+            if override[1] is not None:
+                throttle, turn = override[1]
+            path_ok = visible and (self.aimer.intent == "miss" or
+                                   self._shot_path_clear(world, me, tgt))
+            can_fire = path_ok and not self._friend_in_line(world, me, tgt)
+            hull_rot = turn * turn_step(me)
+            traverse, fire = self.aimer.update(world, me, tgt, can_fire, hull_rot)
+            if visible and world.is_loaded(me) and not fire:
+                self.blocked_ticks += 1
+            else:
+                self.blocked_ticks = 0
+            if self.blocked_ticks > 90:     # can't get a shot off: move to get a clean line
+                self.blocked_ticks = 0
+                self.memory = (tgt.x, tgt.y, world.tick)
+                self.state = "seek"
+                self._set_goal(world, me, (tgt.x, tgt.y))
+                self.next_think = world.tick + config.TICK_RATE
+            if not visible:
+                self.state = "seek"
+            return InputFrame(world.tick, throttle, turn, fire, traverse)
         if self.state == "engage" and tgt is not None and tgt.alive:
             visible = self._visible(world, me, tgt)
             # a shot meant to hit needs a clean path; a deliberate miss just needs sight
@@ -408,4 +501,6 @@ class Brain:
         if override is not None:
             throttle, turn = override
             fire = False
-        return InputFrame(world.tick, throttle, turn, fire)
+        if turret:
+            traverse = self._idle_turret(world, me)
+        return InputFrame(world.tick, throttle, turn, fire, traverse)

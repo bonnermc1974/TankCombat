@@ -7,6 +7,7 @@ import json
 import struct
 
 import config
+from game.content import vehicles
 from game.sim.inputs import SIZE as INPUT_SIZE, InputFrame
 
 INPUT, SNAPSHOT, RELIABLE, ACK, PING, PONG = 1, 2, 3, 4, 5, 6
@@ -33,10 +34,12 @@ def unpack_inputs(data):
 
 _HDR = struct.Struct("<BIIHBBB")            # type, tick, ack_seq, round, n_tanks, n_shells,
 #                                             n_wrecks
-_TANK = struct.Struct("<HBBffffHIff")       # id, flags, color, x, y, angle, speed, reload,
-#                                             last_fire_tick, track_l, track_r
+_TANK = struct.Struct("<HBBffffHIffBHfb")   # id, flags, color, x, y, angle, speed, reload,
+#                                             last_fire_tick, track_l, track_r, vehicle, hp,
+#                                             turret, traversing
 _SHELL = struct.Struct("<IHffff")           # id, owner, x, y, vx, vy
-_WRECK = struct.Struct("<IHBBfffI")         # id, tank_id, color, is_ai, x, y, angle, created
+_WRECK = struct.Struct("<IHBBfffIBf")       # id, tank_id, color, is_ai, x, y, angle, created,
+#                                             vehicle, turret
 
 
 def pack_snapshot(world, ack_seq, round_no=1):
@@ -47,12 +50,14 @@ def pack_snapshot(world, ack_seq, round_no=1):
         flags |= (8 if t.turning > 0 else 0) | (16 if t.turning < 0 else 0)
         flags |= (32 if t.ghost else 0) | (64 if t.retired else 0)
         parts.append(_TANK.pack(t.id, flags, COLORS.index(t.color), t.x, t.y, t.angle, t.speed,
-                                t.reload_ticks, max(0, t.last_fire_tick), t.track_l, t.track_r))
+                                t.reload_ticks, max(0, t.last_fire_tick), t.track_l, t.track_r,
+                                vehicles.index(t.vtype.id), int(round(max(0.0, t.hp))),
+                                t.turret, t.traversing))
     for s in world.shells:
         parts.append(_SHELL.pack(s.id, s.owner, s.x, s.y, s.vx, s.vy))
     for w in world.wrecks:
         parts.append(_WRECK.pack(w.id, w.tank_id, COLORS.index(w.color), int(w.is_ai), w.x, w.y,
-                                 w.angle, w.created_tick))
+                                 w.angle, w.created_tick, vehicles.index(w.vehicle), w.turret))
     return b"".join(parts)
 
 
@@ -61,23 +66,27 @@ def unpack_snapshot(data):
     off = _HDR.size
     tanks, shells, wrecks = {}, {}, {}
     for _ in range(nt):
-        (tid, flags, color, x, y, a, speed, reload, lft, tl, tr) = _TANK.unpack_from(data, off)
+        (tid, flags, color, x, y, a, speed, reload, lft, tl, tr, veh, hp, tur, trav) = \
+            _TANK.unpack_from(data, off)
         off += _TANK.size
         turning = 1 if flags & 8 else (-1 if flags & 16 else 0)
         tanks[tid] = dict(id=tid, alive=bool(flags & 1), is_ai=bool(flags & 2),
                           shell_in_flight=bool(flags & 4), turning=turning, color=COLORS[color],
                           ghost=bool(flags & 32), retired=bool(flags & 64),
                           x=x, y=y, angle=a, speed=speed, reload_ticks=reload,
-                          last_fire_tick=lft, track_l=tl, track_r=tr)
+                          last_fire_tick=lft, track_l=tl, track_r=tr,
+                          vehicle=vehicles.by_index(veh).id, hp=float(hp),
+                          turret=tur, traversing=trav)
     for _ in range(ns):
         sid, owner, x, y, vx, vy = _SHELL.unpack_from(data, off)
         off += _SHELL.size
         shells[sid] = dict(id=sid, owner=owner, x=x, y=y, vx=vx, vy=vy)
     for _ in range(nw):
-        wid, tank_id, color, is_ai, x, y, a, created = _WRECK.unpack_from(data, off)
+        wid, tank_id, color, is_ai, x, y, a, created, veh, tur = _WRECK.unpack_from(data, off)
         off += _WRECK.size
         wrecks[wid] = dict(id=wid, tank_id=tank_id, color=COLORS[color], is_ai=bool(is_ai),
-                           x=x, y=y, angle=a, created_tick=created)
+                           x=x, y=y, angle=a, created_tick=created,
+                           vehicle=vehicles.by_index(veh).id, turret=tur)
     return {"tick": tick, "ack": None if ack == NO_ACK else ack, "round": round_no,
             "tanks": tanks,
             "shells": shells, "wrecks": wrecks}

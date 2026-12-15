@@ -108,6 +108,28 @@ class StatsTests(unittest.TestCase):
 class MenuTests(unittest.TestCase):
     def test_navigation_and_widgets(self):
         state = {"n": 3, "c": "b", "t": ""}
+        row_state = {"lvl": 3, "veh": "a"}
+        row = ui.Row("AI 1", [
+            ui.Number("Level", lambda: row_state["lvl"], lambda v: row_state.update(lvl=v), 1, 10),
+            ui.Choice("Vehicle", [("a", "A"), ("b", "B")], lambda: row_state["veh"],
+                      lambda v: row_state.update(veh=v)),
+            ui.Label("Points", value_fn=lambda: "1,000")], (0.3, 0.5, 0.8))
+        self.assertEqual(row.col, 0)
+        row.on("right", None)
+        self.assertEqual(row_state["lvl"], 4)               # left/right edit the focused cell
+        row.on("select", None)
+        self.assertEqual(row.col, 1)                        # Enter moves to the next column
+        row.on("right", None)
+        self.assertEqual(row_state["veh"], "b")
+        row.on("select", None)
+        self.assertEqual(row.col, 0)                        # the points label is skipped
+        self.assertIn("next column", row.help)
+        single = ui.Row("AI 2", [ui.Number("Level", lambda: 1, lambda v: None, 1, 10),
+                                 ui.Choice("Vehicle", [("a", "A")], lambda: "a",
+                                           lambda v: None)], (0.3, 0.5))
+        self.assertIsNone(single.on("select", None))         # one-option vehicle isn't a stop
+        self.assertNotIn("next column", single.help)
+
         m = ui.Menu("T", [
             ui.Label("info"),
             ui.Number("n", lambda: state["n"], lambda v: state.update(n=v), 1, 5),
@@ -213,7 +235,7 @@ class SessionTests(unittest.TestCase):
         # 20 ms each way, plus up to a tick of polling delay on each side
         self.assertTrue(0.04 <= g.player.net_rtt <= 0.04 + 3 / 60, g.player.net_rtt)
         ai = [t for t in g.host.world.tanks.values() if t.is_ai]
-        self.assertTrue(math.isclose(min(t.speed_mult for t in ai), 0.5))
+        self.assertTrue(math.isclose(min(t.speed_mult for t in ai), 0.375))   # level 1 (D41)
 
 
 if __name__ == "__main__":

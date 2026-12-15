@@ -16,6 +16,7 @@ class InputFrame:
     throttle: int = 0   # -1 reverse, 0 none, +1 forward
     turn: int = 0       # -1 left (counter-clockwise on screen), +1 right
     fire: bool = False  # trigger held
+    traverse: int = 0   # turret: -1 left (counter-clockwise), +1 right. Ignored without a turret
 
     def pack(self) -> bytes:
         flags = 0
@@ -29,6 +30,10 @@ class InputFrame:
             flags |= 8
         if self.fire:
             flags |= 16
+        if self.traverse > 0:
+            flags |= 32
+        elif self.traverse < 0:
+            flags |= 64
         return struct.pack(_FMT, self.tick & 0xFFFFFFFF, flags)
 
     @classmethod
@@ -36,7 +41,8 @@ class InputFrame:
         tick, flags = struct.unpack(_FMT, data[:SIZE])
         throttle = 1 if flags & 1 else (-1 if flags & 2 else 0)
         turn = 1 if flags & 4 else (-1 if flags & 8 else 0)
-        return cls(tick, throttle, turn, bool(flags & 16))
+        traverse = 1 if flags & 32 else (-1 if flags & 64 else 0)
+        return cls(tick, throttle, turn, bool(flags & 16), traverse)
 
 
 NEUTRAL = InputFrame()

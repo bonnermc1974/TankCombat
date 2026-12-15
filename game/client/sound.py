@@ -111,6 +111,22 @@ def _crack():
             for i in range(n)]
 
 
+def _clang():
+    """Armor hit that doesn't destroy: a short noise hit plus inharmonic metal ringing."""
+    rng = random.Random(6)
+    n = int(RATE * 0.4)
+    env = _env(n, 0.0005, 6)
+    hit_n = int(RATE * 0.03)
+    out = []
+    for i in range(n):
+        t = i / RATE
+        ring = (math.sin(math.tau * 523 * t) + 0.7 * math.sin(math.tau * 1307 * t)
+                + 0.45 * math.sin(math.tau * 2161 * t)) * 0.45
+        hit = rng.uniform(-1, 1) * max(0.0, 1 - i / hit_n) if i < hit_n else 0.0
+        out.append(ring * env[i] + hit)
+    return out
+
+
 def _tone(freqs, seconds, square=False, decay=1.0):
     n = int(RATE * seconds)
     env = _env(n, 0.005, decay)
@@ -146,6 +162,7 @@ class Sounds:
                 "boom": _to_sound(_boom(), 1.0),
                 "thud": _to_sound(_thud(), 0.6),
                 "crack": _to_sound(_crack(), 0.6),
+                "clang": _to_sound(_clang(), 0.7),
                 "beep": _to_sound(_tone([660], 0.14), 0.45),
                 "horn": _to_sound(_tone([440, 554], 0.55, square=True, decay=0.6), 0.5),
                 "click": _to_sound(_tone([1200], 0.03), 0.25),
@@ -195,6 +212,8 @@ class Sounds:
                 self.play("thud", 0.7, pan)
             elif kind == "shell_cancel":
                 self.play("crack", 0.8, pan)
+            elif kind == "hit_tank" and not e.get("kill", True):
+                self.play("clang", 1.0 if own_id in (e.get("tank"), e.get("by")) else 0.7, pan)
 
     # --- engines ------------------------------------------------------------------------------
     def update_engines(self, world, own_id, active=True):

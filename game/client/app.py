@@ -12,6 +12,8 @@ Game sessions:
 - host:   LAN host over UDP (LanHost): lobby, discovery, multiplayer rules
 - join:   LAN client (LanClient)
 """
+import logging
+import os
 import random
 import time
 
@@ -33,6 +35,8 @@ from game.settings import MAX_AI, GameSettings
 from game.sim import scoring
 from game.sim.inputs import InputFrame
 from game.version import GAME_VERSION, PROTOCOL_VERSION
+
+log = logging.getLogger("combat.app")
 
 KEY_ACTIONS = {pygame.K_UP: "up", pygame.K_DOWN: "down", pygame.K_LEFT: "left",
                pygame.K_RIGHT: "right", pygame.K_RETURN: "select", pygame.K_KP_ENTER: "select",
@@ -160,11 +164,24 @@ class App:
         s = self.settings
         return s.sp_ai if self.mode == "single" else s.host_ai
 
+    def _ai_vehicles(self):
+        s = self.settings
+        return s.sp_ai_vehicles if self.mode == "single" else s.host_ai_vehicles
+
     def _set_ai_count(self, n):
-        levels = self._ai_list()
+        levels, vehs = self._ai_list(), self._ai_vehicles()
         while len(levels) < n:
             levels.append(levels[-1] if levels else 1)
+        while len(vehs) < len(levels):
+            vehs.append(vehs[-1] if vehs else vehicles.DEFAULT)
         del levels[n:]
+        del vehs[n:]
+        index = self.menu.index
+        self.menu = self._setup_menu(self.mode)
+        self.menu.index = index
+
+    def _set_progressive(self, on):
+        self.settings.sp_progressive = bool(on)
         index = self.menu.index
         self.menu = self._setup_menu(self.mode)
         self.menu.index = index
@@ -173,8 +190,11 @@ class App:
         s = self.settings
         single = mode == "single"
         levels = self._ai_list()
+        vehs = self._ai_vehicles()
+        while len(vehs) < len(levels):
+            vehs.append(vehicles.DEFAULT)
         sizes = [(k, k.capitalize()) for k in config.MAP_SIZE_ORDER]
-        vehicle_opts = [(v.id, v.name) for v in vehicles.VEHICLES.values()]
+        vehicle_opts = [(vid, vehicles.get(vid).name) for vid in vehicles.ORDER]
 
         def set_attr(name):
             return lambda v: setattr(s, name, v)
@@ -184,7 +204,8 @@ class App:
                       lambda: s.game_type, set_attr("game_type"),
                       "More game types later."),
             ui.Choice("Your vehicle", vehicle_opts, lambda: s.vehicle, set_attr("vehicle"),
-                      "More vehicles later."),
+                      "Small: fast, fragile.  Large: armored, slow turret.  "
+                      "Tank Destroyer: no turret, huge gun."),
             ui.Choice("Map size", sizes, lambda: s.map_size, set_attr("map_size")),
             ui.TextField("Map seed", lambda: s.seed_text, set_attr("seed_text"), 9,
                          "0123456789", "Random",
@@ -199,23 +220,50 @@ class App:
         lo, hi = (1, MAX_AI) if single else (0, 2)
         items.append(ui.Number("AI tanks", lambda: len(levels), self._set_ai_count, lo, hi,
                                help_text="Each AI tank gets its own level below."))
+        prog = single and s.sp_progressive
+        if single:
+            items.append(ui.Toggle("Progressive levels", lambda: s.sp_progressive,
+                                   self._set_progressive,
+                                   "On: every AI tank starts at level 1 and goes up one level "
+                                   "each round (to 10). Off: the levels below, every round."))
+        columns = (0.30, 0.52, 0.80) if single else (0.30, 0.52)
+        if levels:
+            titles = ["Level", "Vehicle"] + (["Points per kill"] if single else [])
+            items.append(ui.TableHeader("", titles, columns))
         for i in range(len(levels)):
             def get(i=i):
                 return levels[i]
 
             def put(v, i=i):
                 levels[i] = int(v)
-            items.append(ui.Number(f"   AI {i + 1} level", get, put, 1, 10,
-                                   help_text="1: slow, inaccurate. 10: fast, deadly."))
-            items.append(ui.Choice(f"   AI {i + 1} vehicle", vehicle_opts,
-                                   lambda: s.ai_vehicle, set_attr("ai_vehicle")))
+
+            def get_v(i=i):
+                return vehs[i]
+
+            def put_v(v, i=i):
+                vehs[i] = v
+
+            def points(i=i):
+                mult = vehicles.get(vehs[i]).points_mult * vehicles.get(s.vehicle).driver_mult
+                lv = 1 if prog else levels[i]
+                v = scoring.kill_value(lv, s.comms, s.reload_s, len(levels), mult)
+                return f"{v:,}" + (" and up" if prog else "")
+            if prog:
+                level_cell = ui.Label("Level", value_fn=lambda: "1, +1 a round")
+            else:
+                level_cell = ui.Number("Level", get, put, 1, 10,
+                                       help_text="Left/Right: level (1 slow and inaccurate, "
+                                                 "10 fast and deadly).")
+            cells = [level_cell,
+                     ui.Choice("Vehicle", vehicle_opts, get_v, put_v,
+                               "Left/Right: tank type (Small / Medium / Large / Tank "
+                               "Destroyer).")]
+            if single:
+                cells.append(ui.Label("Points", value_fn=points))
+            items.append(ui.Row(f"   AI {i + 1}", cells, columns))
         if levels:
             items.append(ui.Toggle("AI communication", lambda: s.comms, set_attr("comms"),
                                    "AI tanks share sightings and hunt as a pack (+25% points)."))
-        if single:
-            items.append(ui.Label("Points per kill", value_fn=lambda: "  ".join(
-                f"{scoring.kill_value(v, s.comms, s.reload_s, len(levels)):,}"
-                for v in levels)))
         items += [ui.Spacer(),
                   ui.Button("Start" if single else "Open lobby", self.start_from_setup),
                   ui.Button("Back", self._back_to_menu)]
@@ -256,6 +304,9 @@ class App:
         self.menu = ui.Menu("SETTINGS", [
             ui.TextField("Player name", lambda: s.name, set_attr("name"), 16,
                          help_text="Shown to other players and in the high scores."),
+            ui.Choice("Your vehicle", [(vid, vehicles.get(vid).name) for vid in vehicles.ORDER],
+                      lambda: s.vehicle, set_attr("vehicle"),
+                      "The tank you drive, also when joining a network game."),
             ui.Toggle("Fullscreen", lambda: s.fullscreen, set_fullscreen, "F11 in game too."),
             ui.Number("Master volume", lambda: s.master_volume, set_attr("master_volume"),
                       0, 100, 10, "{}%"),
@@ -339,22 +390,30 @@ class App:
         if self.mode == "host":
             levels = list(s.host_ai) if self.from_menu else \
                 [self.cli["ai_level"] or 3] * (self.cli["ai_count"] or 0)
+            vehs = list(s.host_ai_vehicles) if self.from_menu else None
             self.game = LanHost(name, seed, size, self.netcfg, clock, self._player_input(),
-                                ai_levels=levels, comms=s.comms,
+                                ai_levels=levels, comms=s.comms, vehicle=s.vehicle,
+                                ai_vehicles=vehs,
                                 rounds_to_win=self.cli["rounds"] or s.rounds_to_win,
                                 reload_s=s.reload_s, port=self.cli["port"] or s.game_port)
         elif self.mode == "join":
             self.game = LanClient(parse_address(self.join_text,
                                                 self.cli["port"] or s.game_port),
-                                  name, self.netcfg, clock, self._player_input())
+                                  name, self.netcfg, clock, self._player_input(),
+                                  vehicle=s.vehicle)
         else:
+            progressive = False
             if self.from_menu or self.cli["ai_count"] is None and self.cli["ai_level"] is None:
-                levels = list(s.sp_ai)
+                levels, vehs = list(s.sp_ai), list(s.sp_ai_vehicles)
+                progressive = s.sp_progressive and not self.remote_bots
             else:
                 levels = [self.cli["ai_level"] or 1] * (self.cli["ai_count"] or 3)
+                vehs = None
             self.game = LocalGame(seed, size, self.netcfg, clock, remote_bots=self.remote_bots,
                                   ai_levels=levels, player_input=self._player_input(),
-                                  comms=s.comms, reload_s=s.reload_s, name=name)
+                                  comms=s.comms, reload_s=s.reload_s, name=name,
+                                  vehicle=s.vehicle, ai_vehicles=vehs,
+                                  progressive=progressive)
         self.game.mode_index = self.ai_mode
         self.screen_state = "game"
         self.map_version = -1
@@ -379,6 +438,8 @@ class App:
                 if e.key == pygame.K_F11:
                     self.fullscreen = not self.fullscreen
                     self._make_screen()
+                elif e.key in (pygame.K_F12, pygame.K_PRINTSCREEN):
+                    self._screenshot()
                 elif self.screen_state == "browser":
                     self._browser_key(e)
                 elif self.screen_state in ("menu", "setup", "settings"):
@@ -413,7 +474,8 @@ class App:
                 self.sounds.ui()
         elif self.screen_state == "browser":
             key = {"up": pygame.K_UP, "down": pygame.K_DOWN, "select": pygame.K_RETURN,
-                   "back": pygame.K_ESCAPE}.get(action)
+                   "back": pygame.K_ESCAPE, "left": pygame.K_LEFT,
+                   "right": pygame.K_RIGHT}.get(action)
             if key is not None:
                 self._browser_key(pygame.event.Event(pygame.KEYDOWN, key=key, unicode=""))
         elif self.screen_state == "game":
@@ -474,6 +536,10 @@ class App:
                     self.join_text = f"{addr[0]}:{addr[1]}"
                     self.mode = "join"
                     self.new_game()
+        elif k in (pygame.K_LEFT, pygame.K_RIGHT):
+            order = vehicles.ORDER
+            i = order.index(vehicles.valid(self.settings.vehicle))
+            self.settings.vehicle = order[(i + (1 if k == pygame.K_RIGHT else -1)) % len(order)]
         elif k == pygame.K_BACKSPACE:
             self.ip_text = self.ip_text[:-1]
         elif e.unicode and e.unicode in "0123456789.:":
@@ -640,7 +706,8 @@ class App:
             return
         text = highscores.summary_text(go.get("ai_levels", []), go.get("comms"),
                                        go.get("reload_s", config.DEFAULT_RELOAD_S),
-                                       client.size_name or "")
+                                       client.size_name or "", go.get("vehicle"),
+                                       go.get("ai_vehicles"), go.get("progressive", False))
         rank = highscores.add(self.player_name, go["score"], go["kills"], go["rounds"], text) \
             if go["score"] > 0 else None
         self.recorded = rank or 0
@@ -666,6 +733,30 @@ class App:
         parts += [c.stats() for c in g.clients[:1]]
         return " | ".join(parts)
 
+    def _screenshot(self):
+        """Save the last drawn frame as a PNG in Pictures\\Combat (works in fullscreen,
+        where Print Screen often captures nothing)."""
+        folder = os.path.join(os.path.expanduser("~"), "Pictures", "Combat")
+        try:
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, time.strftime("combat-%Y%m%d-%H%M%S.png"))
+            n = 2
+            while os.path.exists(path):
+                path = path[:-4].rsplit("_", 1)[0] + f"_{n}.png"
+                n += 1
+            pygame.image.save(self.screen, path)
+            log.info("screenshot saved: %s", path)
+            self.toast = ("Screenshot saved to Pictures\\Combat", time.perf_counter() + 3.0)
+        except (OSError, pygame.error) as err:
+            log.warning("screenshot failed: %s", err)
+            self.toast = (f"Screenshot failed: {err}", time.perf_counter() + 3.0)
+
+    def _flip(self):
+        toast = getattr(self, "toast", None)
+        if toast and time.perf_counter() < toast[1]:
+            self.renderer.draw_toast(self.screen, toast[0])
+        pygame.display.flip()
+
     def _draw_menu_screen(self):
         extra = None
         if self.screen_state == "menu":
@@ -690,7 +781,7 @@ class App:
                 if self.screen_state in ("menu", "setup", "settings"):
                     acc = 0.0
                     self._draw_menu_screen()
-                    pygame.display.flip()
+                    self._flip()
                     self.clock.tick(60)
                     continue
                 if self.screen_state == "browser":
@@ -698,8 +789,9 @@ class App:
                     self.browser.poll()
                     self.renderer.draw_browser(self.screen, self.browser.games(),
                                                self.browser_sel, self.ip_text, self.message,
-                                               self._compatible)
-                    pygame.display.flip()
+                                               self._compatible,
+                                               vehicles.get(self.settings.vehicle).name)
+                    self._flip()
                     self.clock.tick(60)
                     continue
 
@@ -739,7 +831,7 @@ class App:
                                        self._hud(client, ticks))
                     if self.pause_menu is not None:
                         self.renderer.draw_pause(self.screen, self.pause_menu)
-                pygame.display.flip()
+                self._flip()
                 stats.frame(now, frame_dt, ticks, t1 - t0, time.perf_counter() - t1,
                             self._net_stats)
                 self.clock.tick(config.MAX_FPS)

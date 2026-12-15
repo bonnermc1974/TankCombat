@@ -32,11 +32,19 @@ def _lerp_angle(a, b, t):
     return a + ((b - a + math.pi) % math.tau - math.pi) * t
 
 
+def _wreck(d):
+    vt = vehicles.get(d["vehicle"])
+    return Wreck(d["id"], d["tank_id"], d["color"], d["is_ai"], d["x"], d["y"], d["angle"],
+                 vt.length / 2, vt.width / 2, d["created_tick"], vt.id, d.get("turret", 0.0))
+
+
 class ClientSession:
-    def __init__(self, transport, host_address, name, clock, input_fn=None):
+    def __init__(self, transport, host_address, name, clock, input_fn=None,
+                 vehicle=vehicles.DEFAULT):
         self.transport = transport
         self.host = host_address
         self.name = name
+        self.vehicle = vehicles.valid(vehicle)
         self.clock = clock
         self.input_fn = input_fn          # fn(client, seq) -> InputFrame
         self.channel = ReliableChannel(transport, host_address, clock)
@@ -89,7 +97,8 @@ class ClientSession:
         if not self.connected:
             self.connected = True
             self.channel.send({"t": "hello", "name": self.name, "version": GAME_VERSION,
-                               "protocol": PROTOCOL_VERSION, "token": self.token})
+                               "protocol": PROTOCOL_VERSION, "token": self.token,
+                               "vehicle": self.vehicle})
 
     # --- receiving -------------------------------------------------------------------------
     def _on_message(self, msg):
@@ -181,6 +190,7 @@ class ClientSession:
         if own is not None:                 # back to the spawn until the next snapshot
             own.x, own.y, own.angle = self.world.spawns[own.spawn_index]
             own.prev_x, own.prev_y, own.prev_angle = own.x, own.y, own.angle
+            own.turret = own.prev_turret = 0.0
             own.alive, own.speed, own.reload_ticks, own.shell_in_flight = True, 0.0, 0, False
         self.pending.clear()
         self.map_version += 1
@@ -235,22 +245,23 @@ class ClientSession:
     def _apply_snapshot(self, snap):
         w = self.world
         w.tick = snap["tick"]
-        vt = vehicles.get("mbt")
         for tid, d in snap["tanks"].items():
             t = w.tanks.get(tid)
-            if t is None:
+            vt = vehicles.get(d["vehicle"])
+            if t is None or t.vtype is not vt:
                 t = Tank(tid, d["color"], d["is_ai"], vt, d["x"], d["y"], d["angle"],
                          hp=vt.hit_points)
                 w.tanks[tid] = t
+            t.hp = d["hp"]                          # the host decides damage, even our own
             if tid == self.tank_id:
                 continue
             for k in ("x", "y", "angle", "speed", "alive", "reload_ticks", "shell_in_flight",
-                      "turning", "track_l", "track_r", "last_fire_tick", "ghost", "retired"):
+                      "turning", "track_l", "track_r", "last_fire_tick", "ghost", "retired",
+                      "turret", "traversing"):
                 setattr(t, k, d[k])
             t.prev_x, t.prev_y, t.prev_angle = t.x, t.y, t.angle
-        w.wrecks = [Wreck(d["id"], d["tank_id"], d["color"], d["is_ai"], d["x"], d["y"],
-                          d["angle"], vt.length / 2, vt.width / 2, d["created_tick"])
-                    for d in snap["wrecks"].values()]
+            t.prev_turret = t.turret
+        w.wrecks = [_wreck(d) for d in snap["wrecks"].values()]
         self._reconcile(snap)
 
     def _reconcile(self, snap):
@@ -260,7 +271,7 @@ class ClientSession:
             return
         before = (own.x, own.y)
         for k in ("x", "y", "angle", "speed", "alive", "reload_ticks", "shell_in_flight",
-                  "track_l", "track_r", "ghost", "retired"):
+                  "track_l", "track_r", "ghost", "retired", "turret"):
             setattr(own, k, d[k])
         ack = snap["ack"]
         while self.pending and ack is not None and self.pending[0][0] <= ack:
@@ -363,12 +374,14 @@ class ClientSession:
         if self.world.predict_tank(own, f):
             self.own_fire_seq = self.seq
             tip_x, tip_y = own.barrel_tip()
+            a = own.aim_angle
             self.ready_events.append({"type": "fire", "tank": own.id, "x": tip_x, "y": tip_y,
-                                      "angle": own.angle})
-            vx = math.cos(own.angle) * own.vtype.shell_speed
-            vy = math.sin(own.angle) * own.vtype.shell_speed
+                                      "angle": a})
+            vx = math.cos(a) * own.vtype.shell_speed
+            vy = math.sin(a) * own.vtype.shell_speed
             shell = Shell(-1, own.id, tip_x, tip_y, vx, vy, own.vtype.shell_damage, tip_x, tip_y)
-            hit = self.world._first_hit(shell, own.x, own.y, tip_x, tip_y)
+            px, py = own.pivot()
+            hit = self.world._first_hit(shell, px, py, tip_x, tip_y)
             self.pred_shell = None if hit else shell
         s = self.pred_shell
         if s is not None:
@@ -419,22 +432,25 @@ class ClientSession:
 
         vw = self.view_world
         vw.tick = int(rt)
-        vt = vehicles.get("mbt")
         seen = set()
         for tid, da in a["tanks"].items():
             seen.add(tid)
             t = vw.tanks.get(tid)
-            if t is None:
-                t = Tank(tid, da["color"], da["is_ai"], vt, da["x"], da["y"], da["angle"])
+            vt = vehicles.get(da["vehicle"])
+            if t is None or t.vtype is not vt:
+                t = Tank(tid, da["color"], da["is_ai"], vt, da["x"], da["y"], da["angle"],
+                         hp=vt.hit_points)
                 vw.tanks[tid] = t
+            t.hp = (b["tanks"].get(tid) or da)["hp"]
             if tid == self.tank_id:
                 own = self.world.tanks[tid]
                 t.x, t.y, t.angle = own.x + self.smooth[0], own.y + self.smooth[1], own.angle
                 t.prev_x = own.prev_x + self.smooth[0]
                 t.prev_y = own.prev_y + self.smooth[1]
                 t.prev_angle = own.prev_angle
+                t.turret, t.prev_turret = own.turret, own.prev_turret
                 for k in ("alive", "speed", "reload_ticks", "shell_in_flight", "turning",
-                          "track_l", "track_r"):
+                          "track_l", "track_r", "traversing"):
                     setattr(t, k, getattr(own, k))
                 t.alive = da["alive"] and own.alive
                 t.ghost, t.retired = da["ghost"], da["retired"]
@@ -444,11 +460,13 @@ class ClientSession:
             t.x = _lerp(da["x"], db["x"], frac)
             t.y = _lerp(da["y"], db["y"], frac)
             t.angle = _lerp_angle(da["angle"], db["angle"], frac) % math.tau
+            t.turret = _lerp_angle(da["turret"], db["turret"], frac)
             t.prev_x, t.prev_y, t.prev_angle = t.x, t.y, t.angle
+            t.prev_turret = t.turret
             t.track_l = _lerp(da["track_l"], db["track_l"], frac)
             t.track_r = _lerp(da["track_r"], db["track_r"], frac)
             for k in ("alive", "speed", "reload_ticks", "shell_in_flight", "turning",
-                      "last_fire_tick", "ghost", "retired"):
+                      "last_fire_tick", "ghost", "retired", "traversing"):
                 setattr(t, k, da[k])
         for tid in [k for k in vw.tanks if k not in seen]:
             del vw.tanks[tid]
@@ -467,9 +485,7 @@ class ClientSession:
         if self.pred_shell is not None:
             shells.append(self.pred_shell)
         vw.shells = shells
-        vw.wrecks = [Wreck(d["id"], d["tank_id"], d["color"], d["is_ai"], d["x"], d["y"],
-                           d["angle"], vt.length / 2, vt.width / 2, d["created_tick"])
-                     for d in a["wrecks"].values()]
+        vw.wrecks = [_wreck(d) for d in a["wrecks"].values()]
 
         out = self.ready_events
         self.ready_events = []

@@ -9,6 +9,7 @@ import os
 
 import config
 from game import storage
+from game.content import vehicles
 
 MAX_AI = 3
 
@@ -43,8 +44,10 @@ class GameSettings:
     rounds_to_win: int = config.DEFAULT_ROUNDS_TO_WIN
     comms: bool = False
     sp_ai: list = field(default_factory=lambda: [1, 1, 1])   # single player: level per AI tank
+    sp_progressive: bool = True         # single player: AI starts at level 1, +1 each round
     host_ai: list = field(default_factory=list)              # host: level per AI tank
-    ai_vehicle: str = "mbt"
+    sp_ai_vehicles: list = field(default_factory=lambda: ["mbt", "mbt", "mbt"])
+    host_ai_vehicles: list = field(default_factory=list)     # vehicle id per AI tank
 
     @classmethod
     def path(cls):
@@ -68,6 +71,10 @@ class GameSettings:
     def clamp(self):
         self.sp_ai = [max(1, min(10, int(v))) for v in self.sp_ai][:MAX_AI] or [1]
         self.host_ai = [max(1, min(10, int(v))) for v in self.host_ai][:2]
+        self.vehicle = vehicles.valid(self.vehicle)
+        for levels, name in ((self.sp_ai, "sp_ai_vehicles"), (self.host_ai, "host_ai_vehicles")):
+            have = [vehicles.valid(v) for v in getattr(self, name)]
+            setattr(self, name, (have + [vehicles.DEFAULT] * len(levels))[:len(levels)])
         self.reload_s = round(max(config.RELOAD_RANGE_S[0],
                                   min(config.RELOAD_RANGE_S[1], self.reload_s)), 1)
         self.rounds_to_win = max(1, min(15, self.rounds_to_win))

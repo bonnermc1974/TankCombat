@@ -3,6 +3,9 @@
 Coordinates are in blocks with y pointing down (screen-like). An angle of 0 faces +x (east);
 positive angles rotate clockwise on screen. Input turn -1 ("A", left) therefore decreases the
 angle.
+
+A tank's turret angle is relative to its hull, so the turret turns with the hull; the gun
+points along angle + turret (aim_angle). Tanks without a turret keep turret at 0.
 """
 from dataclasses import dataclass, field
 import math
@@ -43,6 +46,7 @@ class Tank:
     y: float
     angle: float
     hp: float = 0.0
+    turret: float = 0.0             # radians, relative to the hull
     alive: bool = True
     speed: float = 0.0
     reload_ticks: int = 0           # ticks until loaded
@@ -51,6 +55,7 @@ class Tank:
     track_l: float = 0.0            # distance each track has run (cosmetic: track animation)
     track_r: float = 0.0
     turning: int = 0                # last turn input actually applied (for sound/visuals)
+    traversing: int = 0             # last turret input actually applied
     speed_mult: float = 1.0         # AI level scaling of drive speed (design doc §9.2)
     turn_mult: float = 1.0          # AI level scaling of turn rate
     reload_mult: float = 1.0        # AI level scaling of reload time (>1 = slower)
@@ -60,6 +65,12 @@ class Tank:
     prev_x: float = 0.0
     prev_y: float = 0.0
     prev_angle: float = 0.0
+    prev_turret: float = 0.0
+
+    @property
+    def aim_angle(self):
+        """Where the gun points (world angle)."""
+        return self.angle + self.turret
 
     @property
     def hl(self):
@@ -73,9 +84,15 @@ class Tank:
         return geom.obb_corners(self.x if x is None else x, self.y if y is None else y,
                                 self.angle if angle is None else angle, self.hl, self.hw)
 
+    def pivot(self):
+        p = self.vtype.pivot
+        return self.x + math.cos(self.angle) * p, self.y + math.sin(self.angle) * p
+
     def barrel_tip(self):
-        d = self.hl + self.vtype.barrel
-        return self.x + math.cos(self.angle) * d, self.y + math.sin(self.angle) * d
+        px, py = self.pivot()
+        d = self.hl + self.vtype.barrel - self.vtype.pivot
+        a = self.aim_angle
+        return px + math.cos(a) * d, py + math.sin(a) * d
 
 
 @dataclass
@@ -105,6 +122,8 @@ class Wreck:
     hl: float
     hw: float
     created_tick: int
+    vehicle: str = "mbt"
+    turret: float = 0.0
 
     def corners(self):
         return geom.obb_corners(self.x, self.y, self.angle, self.hl, self.hw)
@@ -178,6 +197,7 @@ class World:
         events = []
         for t in self.tanks.values():
             t.prev_x, t.prev_y, t.prev_angle = t.x, t.y, t.angle
+            t.prev_turret = t.turret
         for s in self.shells:
             s.prev_x, s.prev_y = s.x, s.y
 
@@ -205,6 +225,7 @@ class World:
         """Client-side prediction of one tank for one tick, using exactly the same rules as
         step() but without creating a shell. Returns True if the tank would fire."""
         t.prev_x, t.prev_y, t.prev_angle = t.x, t.y, t.angle
+        t.prev_turret = t.turret
         if not t.alive:
             return False
         self._drive(t, inp)
@@ -229,6 +250,7 @@ class World:
         x, y, a = spawn
         tank.x, tank.y, tank.angle = x, y, a
         tank.prev_x, tank.prev_y, tank.prev_angle = x, y, a
+        tank.turret = tank.prev_turret = 0.0
         tank.alive, tank.hp, tank.speed = True, tank.vtype.hit_points, 0.0
         tank.reload_ticks, tank.shell_in_flight, tank.turning = 0, False, 0
 
@@ -257,6 +279,13 @@ class World:
                 t.turning = inp.turn
             else:
                 rot = 0.0
+
+        # turret (the gun barrel isn't solid, so nothing blocks it)
+        t.traversing = 0
+        if inp.traverse and vt.has_turret:
+            step = inp.traverse * math.radians(vt.turret_rate * t.turn_mult) * dt
+            t.turret = (t.turret + step + math.pi) % TAU - math.pi
+            t.traversing = inp.traverse
 
         # accelerate toward the target speed
         top = vt.speed * t.speed_mult
@@ -294,13 +323,15 @@ class World:
         t.reload_ticks = self.reload_total_ticks(t)
         t.last_fire_tick = self.tick
         tip_x, tip_y = t.barrel_tip()
-        events.append({"type": "fire", "tank": t.id, "x": tip_x, "y": tip_y, "angle": t.angle})
-        vx = math.cos(t.angle) * t.vtype.shell_speed
-        vy = math.sin(t.angle) * t.vtype.shell_speed
+        a = t.aim_angle
+        events.append({"type": "fire", "tank": t.id, "x": tip_x, "y": tip_y, "angle": a})
+        vx = math.cos(a) * t.vtype.shell_speed
+        vy = math.sin(a) * t.vtype.shell_speed
         shell = Shell(self._new_id(), t.id, tip_x, tip_y, vx, vy, t.vtype.shell_damage,
                       tip_x, tip_y, t.x, t.y)
         # Muzzle pressed against something: resolve the barrel segment immediately.
-        hit = self._first_hit(shell, t.x, t.y, tip_x, tip_y)
+        px, py = t.pivot()
+        hit = self._first_hit(shell, px, py, tip_x, tip_y)
         if hit is not None:
             self._resolve_hit(shell, hit, events)
             return
@@ -386,9 +417,10 @@ class World:
         _, kind, obj = hit
         self._end_shell(s)
         if kind == "tank":
-            obj.hp -= s.damage
+            obj.hp = max(0.0, obj.hp - s.damage)
             events.append({"type": "hit_tank", "x": s.x, "y": s.y, "tank": obj.id,
                            "by": s.owner, "shell": s.id, "owner": s.owner,
+                           "damage": s.damage, "hp": obj.hp, "kill": obj.hp <= 0,
                            "dist": math.hypot(obj.x - s.ox, obj.y - s.oy)})
             if obj.hp <= 0 and obj.alive:
                 self._destroy_tank(obj, s.owner, events)
@@ -401,7 +433,7 @@ class World:
         t.speed = 0.0
         t.prev_x, t.prev_y, t.prev_angle = t.x, t.y, t.angle
         self.wrecks.append(Wreck(self._new_id(), t.id, t.color, t.is_ai, t.x, t.y, t.angle,
-                                 t.hl, t.hw, self.tick))
+                                 t.hl, t.hw, self.tick, t.vtype.id, t.turret))
         events.append({"type": "tank_destroyed", "tank": t.id, "by": by, "x": t.x, "y": t.y})
 
     def _age_wrecks(self, events):

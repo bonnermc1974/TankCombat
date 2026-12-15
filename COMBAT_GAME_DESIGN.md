@@ -272,10 +272,10 @@ Choosing **Single Player** or **Host Network Game** opens the setup screen. Ever
 
 | Action | Keys | Gamepad |
 |---|---|---|
-| Forward | `W` or `↑` | left stick up, D-pad up, or right trigger |
-| Reverse | `S` or `↓` | left stick down, D-pad down, or left trigger |
-| Rotate left | `A` or `←` | left stick left or D-pad left |
-| Rotate right | `D` or `→` | left stick right or D-pad right |
+| Forward | `W` | left stick up, D-pad up, or right trigger |
+| Reverse | `S` | left stick down, D-pad down, or left trigger |
+| Turn hull left / right | `A` / `D` | left stick left / right |
+| Turn turret left / right | `←` / `→` | right stick left / right, or D-pad left / right |
 | Fire | `Space` | A (also right bumper) |
 | Menu | `Esc` | Start |
 
@@ -285,7 +285,8 @@ Choosing **Single Player** or **Host Network Game** opens the setup screen. Ever
 - One human per computer. There is **no** two-players-on-one-keyboard mode.
 - **Full 360° movement:** `A`/`D` rotate the tank smoothly in place, any angle, not in 8 steps. Holding `A` spins the tank in circles.
 - You can rotate while moving forward or back (driving in arcs).
-- Phase 1: the **turret is fixed** facing forward, so the tank fires the direction it faces.
+- **Independent turret (D39):** the turret turns on its own with `←`/`→` and fires where it points. It's mounted on the hull, so it also turns when the hull turns. `↑`/`↓` do nothing. The tank destroyer has no turret: its arrows do nothing and it fires where the hull points.
+- The compass shows the hull (arrow) and the gun (yellow line); the number is the gun's heading.
 
 ### 6.3 Movement
 
@@ -305,23 +306,45 @@ Choosing **Single Player** or **Host Network Game** opens the setup screen. Ever
 
 ### 6.5 Vehicle stats
 
-Every vehicle type has these stats. Phase 1 ships only the Main Battle Tank, but the simulation must already use them, so future tanks (slow-but-armored, fast-with-weak-shells, fast-turning, and so on) are mostly new data.
+Every vehicle type has these stats, and the simulation reads them from the type, so further tanks are mostly new data. There are four vehicles (D37, D39, D40): the player picks one in setup or Settings, and each AI tank has its own.
 
-| Stat | Main Battle Tank (phase 1) |
-|---|---|
-| Hit points | 1 |
-| Shell damage | 1 |
-| Forward speed | ~3.5 tank lengths per second |
-| Reverse speed | 60% of forward speed |
-| Rotation speed | 120° per second (one full spin in 3 s). Lowered from 180°/s after the step 3 playtest: a tap turned 10–15°, too coarse to aim at range. |
-| Acceleration | ~0.15 s to full speed |
-| Reload multiplier | 1.0 × the game's reload setting (see the note below) |
-| Shell speed | ~4× forward speed |
-| Size | hull length and width (one "tank length" is the unit for the map) |
+| Stat | Small Tank | Medium Tank | Large Tank | Tank Destroyer |
+|---|---|---|---|---|
+| Hit points | 50 | 100 | 300 | 68 |
+| Shell damage | 34 | 100 | 150 | 200 |
+| Hits to destroy a Small / Medium / Large / TD | 2 / 3 / 9 / 2 | 1 / 1 / 3 / 1 | 1 / 1 / 2 / 1 | 1 / 1 / 2 / 1 |
+| Forward speed | 1.75 × Medium | 2.8 tank lengths/s (20% slower than steps 1–6) | 0.4 × Medium | same as Medium |
+| Hull turning | 240° per second | 120° per second (lowered from 180°/s after the step 3 playtest) | 35° per second (a full spin takes 10 s) | 90° per second |
+| Turret turning (on top of the hull) | 200° per second | 90° per second | 30° per second | no turret |
+| Reload multiplier | 0.4 × the setup's reload (0.6 s at 1.5 s) | 1.0 × | 2.5 × (3.75 s at 1.5 s) | 1.2 × (1.8 s) |
+| Size (1080p) | 30 px long | 40 px long (the map's "tank length" unit) | 55 px long | 30 px long (the Small hull), long fixed gun |
+| Points | ×1.0 | ×1.0 | ×1.0 | ×1.0 (balanced, so no adjustment) |
 
-- Damage is applied as `hit_points -= shell_damage`, and a tank is destroyed at 0 or below. With phase 1's stats, every hit is a kill. (Later, a half-strength shell would be damage 0.5 against a 1 HP tank, and so on.)
-- The HUD's health display only appears for vehicles with more than 1 HP.
-- **Points (§10) must also come from the vehicle type,** so a tougher AI vehicle can be worth more later. Phase 1: the MBT has a points multiplier of 1.0.
+Shared by all three: reverse at 60% of forward speed; shells fly at the original speed (4 × the step 1–6 tank speed) whatever fires them.
+
+- **AI accuracy depends on target size.** The per-level accuracy table (§9.2) is the chance against a Medium. Against other sizes the miss chance is raised to the power of the target's size relative to a Medium (Small 0.75, Large 1.375): level 5 hits a Small 41%, a Medium 50%, a Large 61%.
+
+- Damage is applied as `hit_points -= shell_damage`, and a tank is destroyed at 0 or below. Small damage is 34, not 33, so three hits really destroy a Medium (3 × 33 leaves 1 hp).
+- A hit that doesn't destroy gives metal sparks and a "clang". Damaged tanks show a small health bar; tanks at full health show none. Your own armor is in the side panel.
+- Snapshots carry each tank's type, hit points and turret angle, and each wreck's type and turret angle (protocol 4).
+- **Balance with turrets (D39, D40), AI-vs-AI duels, same level both sides, 200 duels per pairing.** Win rate of the first tank:
+
+  | AI level | Medium vs Small | Medium vs Large | Small vs Large | TD vs Small | TD vs Medium | TD vs Large |
+  |---|---|---|---|---|---|---|
+  | 3 | 51% | 40% | 45% | 43% | 52% | 56% |
+  | 5 | 56% | 50% | 56% | 42% | 55% | 64% |
+  | 8 | 58% | 59% | 49% | 44% | 48% | 56% |
+
+  Turreted AI tanks keep moving while they fight (from level 5 they hold their range, from level 6 they circle sideways), so speed and a fast turret matter: a slow Large turret struggles to track a Small close in. The TD started at 1.0× reload and beat Medium and Large about 70% at level 5, so its reload went to 1.2×.
+- **Balance before turrets (D38)**, 100 duels per pairing:
+
+  | AI level | Medium vs Small | Medium vs Large | Small vs Large |
+  |---|---|---|---|
+  | 3 | 53% | 51% | 54% |
+  | 5 | 55% | 51% | 55% |
+  | 8 | 57% | 52% | 49% |
+
+  The first version (Small 1.5× speed, 120°/s, 0.75× reload; Large 0.5× speed, 120°/s, 1.5× reload) lost badly: Large beat Medium about 80% and Small about 90%. The Small wins by being hard to hit and reloading fast; the Large hits hard but can't turn fast enough to track a tank circling it. Humans may play the sizes differently from the AI, so playtesting has the last word.
 - **Reload, later:** once there is more than one vehicle, reload time will come from the vehicle choice instead of the setup screen, and it will stop changing the points (the vehicle's points multiplier covers it). Phase 1 keeps the reload setting and its points factor.
 
 ## 7. Map
@@ -384,26 +407,31 @@ Every vehicle type has these stats. Phase 1 ships only the Main Battle Tank, but
 
 Each level is a set of parameters. Level 1 and 10 are as described, levels in between scale smoothly.
 
+**Easier curve (D41, after the turret playtest: "beyond level 5 is nearly unplayable, level 10 is unplayable").** Both ends were made 25% easier and everything in between is a straight line: accuracy, speed/turn/reload, reaction time and dodging. Level 1 is "grandma mode"; a good player should reach level 5 or 6 in progressive mode. The tables below show the values now; the step 2–4 values are in brackets.
+
+**Progressive levels (D42, single player, on by default).** Every AI tank starts at level 1 and goes up one level each round, to a maximum of 10. The round-clear banner announces the next level ("ROUND 2 CLEAR   AI LEVEL 3"). Turn it off in setup to play the levels set per AI tank every round. Points per kill follow the current level, so later rounds score more. High-score lines show the levels reached and "prog".
+
 **Accuracy (decided after the step 2 playtest: "AI aims way too good").** Before each shot, the AI rolls whether this shot is *meant* to hit. On a miss roll it deliberately aims just off the target (by 1.5°–7° past its edge) and fires when the gun's line clears the target. It uses the same controls as a player (turn left/right, no exact snapping), and only fires a "hit" shot when the gun's line actually crosses the target.
 
 | Level | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Shots meant to hit | 10% | 20% | 30% | 40% | 50% | 60% | 70% | 80% | 90% | **99%** |
+| Shots meant to hit (vs a Medium) | 7.5% | 15% | 22% | 30% | 37% | 45% | 52% | 59% | 67% | **74%** |
+| (before D41) | (10%) | (20%) | (30%) | (40%) | (50%) | (60%) | (70%) | (80%) | (90%) | (99%) |
 | Leading | none: fires where you are | none | straight-line lead | ← | ← | ← | ← | lead + follows your turning | ← | ← |
 
-These rates hold against a steady target (measured: L5 ≈ 50%, L9 ≈ 90%, L10 ≈ 97%). A player who keeps changing direction makes every level miss more, because the shell takes up to a second to arrive. Dodging works.
+These rates hold against a steady target. A player who keeps changing direction makes every level miss more, because the shell takes up to a second to arrive. Dodging works.
 
-**Speed (decided after the step 3 playtest).** AI tanks drive *and* turn at a fraction of a player's speed: **50% at level 1, 125% at level 10**, linear in between (L5 ≈ 83%). **Reload** scales the same way (after the step 4 playtest): AI reload = the game's reload ÷ that multiplier, so with the default 1.5 s: L1 3.0 s, L5 1.8 s, L10 1.2 s.
+**Speed (decided after the step 3 playtest, lowered by D41).** AI tanks drive *and* turn (hull and turret) at a fraction of a player's speed: **37.5% at level 1, 94% at level 10** (was 50% … 125%), linear in between (L5 ≈ 62%). **Reload** scales the same way (after the step 4 playtest): AI reload = the game's reload ÷ that multiplier, so with the default 1.5 s: L1 4.0 s, L5 2.4 s, L10 1.6 s (was 3.0 / 1.8 / 1.2 s).
 
 | Level | Reaction time | Moves with | Dodges shells | Uses cover / flanks |
 |---|---|---|---|---|
-| 1 | 1.0 s | Random wandering | No | No |
-| 3 | 0.7 s | Wanders, seeks when it sees you | No | No |
-| 5 | 0.45 s | A* toward you | Sometimes | No |
-| 7 | 0.3 s | A*, keeps preferred range | Usually | Hides while reloading |
-| 10 | 0.12 s | A*, flanks | Always when possible | Hides while reloading, ambushes at corners, peeks out to shoot |
+| 1 | 1.33 s | Random wandering | No | No |
+| 3 | 1.07 s | Wanders, seeks when it sees you | No | No |
+| 5 | 0.81 s | A* toward you | Sometimes | No |
+| 7 | 0.55 s | A*, keeps preferred range | Usually | Hides while reloading |
+| 10 | 0.16 s | A*, flanks | Up to 71% | Hides while reloading, ambushes at corners, peeks out to shoot |
 
-- **As built (step 4):** L1–2 wander and shoot when they see you; L3+ go to where you were last seen; L5+ always hunt and keep a fighting range (16–50 blocks); L6+ back up instead of turning around; dodging starts at L4 (25%) and reaches 95% at L10; L7+ hide while reloading and peek out; L8+ flank. Before a shot meant to hit, the AI traces the shell's path along its barrel and holds fire if a corner is in the way, then repositions.
+- **As built (step 4):** L1–2 wander and shoot when they see you; L3+ go to where you were last seen; L5+ always hunt and keep a fighting range (16–50 blocks); L6+ back up instead of turning around; dodging starts at L4 (19%) and reaches 71% at L10 (D41; was 25% … 95%); L7+ hide while reloading and peek out; L8+ flank. Before a shot meant to hit, the AI traces the shell's path along its barrel and holds fire if a corner is in the way, then repositions.
 - **Leading:** levels 8+ compute where your tank will be when the shell arrives, from your current speed and turning, and aim there. Levels 3–7 assume you keep going straight.
 
 ### 9.3 AI communication (option)
@@ -548,6 +576,12 @@ Everything is saved to `%APPDATA%\Combat\settings.json` and remembered between r
 | D34 | Step 6 scope | Destructible buildings stay out (D20). Step 6 = menus, setup with a level per AI tank, settings, sound, gamepads, debug overlay, battle results with stats (accuracy, longest hit, distance, streaks, nemesis). |
 | D35 | pygame-ce | The game uses pygame-ce (maintained fork, Python 3.14 wheels; the laptop needed it). |
 | D36 | Version 0.2.0 / protocol 2 | Step 6 changed the wire protocol (ping/pong, hit distance), so mismatched builds are now rejected with a clear message instead of misbehaving. |
+| D37 | Small / Medium / Large tanks | The user's stats as given (Medium 100 hp/100 damage and 20% slower; Small 50 hp/33 damage, 1.5× speed, 0.75× reload, 30 px; Large 300 hp/150 damage, 0.5× speed, 1.5× reload, 55 px), except Small damage 34 so three hits kill a Medium. Each AI tank has its own type. Version 0.3.0 / protocol 3. |
+| D38 | Tank balance by speed, turning and reload | Hit points and damage kept as D37. Small: 1.75× Medium speed, 240°/s, 0.4× reload. Large: 0.4× Medium speed, 35°/s, 2.5× reload. AI accuracy scales with target size. Duels come out 49–57% for every pairing at levels 3, 5 and 8, so tank types no longer change points. |
+| D39 | Independent turrets | `WASD` drives the hull, `←`/`→` turn the turret, `↑`/`↓` do nothing, `Space` fires along the turret. Gamepad: right stick or D-pad left/right turns the turret. Turret speed is a per-vehicle stat (Small 200°/s, Medium 90°/s, Large 30°/s), added to the hull's turning. Turreted AI tanks aim with the turret while the hull keeps moving. Version 0.4.0 / protocol 4. |
+| D40 | Tank destroyer | No turret; the Small tank's hull size, Medium speed, 200 damage, 1.2× reload, 90°/s hull turning. Armor 68 instead of the requested 75, so a Small kills it in 2 hits as intended (2 × 34 = 68; 75 would take 3). Duels 42–64% against every tank. |
+| D41 | Easier AI levels | Playtest: above level 5 nearly unplayable, level 10 unplayable. Level 1 and level 10 are both 25% easier (accuracy 7.5% … 74%, speed/turn/reload ×0.375 … ×0.94, reaction and dodging 25% weaker), with a straight line in between. Points per kill are unchanged (1000 × level). |
+| D42 | Progressive AI levels | Single player option, on by default: every AI tank starts at level 1 and goes up one level per round, to 10. Off uses the per-tank levels from setup. Hosted games keep fixed levels. |
 
 ## 16. Open questions
 

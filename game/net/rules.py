@@ -2,6 +2,8 @@
 
 - Rounds: when every AI tank is destroyed, the round is cleared and the next one starts on a new
   map (AI tanks don't respawn within a round).
+- Progressive levels (D42): the AI starts at level 1 and goes up one level each round, to 10.
+  The session sets the levels through on_new_round(round_number).
 - Score: the player's kills score the AI tank's kill value; AI-on-AI kills score nothing.
 - Game over when the player's tank is destroyed.
 """
@@ -13,9 +15,11 @@ from game.sim.stats import BattleStats
 
 
 class SinglePlayerRules:
-    def __init__(self, player_peer_address, comms=False, seed=0):
+    def __init__(self, player_peer_address, comms=False, seed=0, progressive=False):
         self.player_address = player_peer_address
         self.comms = comms
+        self.progressive = progressive
+        self.on_new_round = None        # callable(round_number), set by the session
         self.rng = random.Random(seed)
         self.state = "waiting"          # waiting / playing / clear / over
         self.score = 0
@@ -30,11 +34,13 @@ class SinglePlayerRules:
 
     def kill_values(self, host):
         ais = [t for t in host.world.tanks.values() if t.is_ai]
+        player = self._player_tank(host)
+        driver = player.vtype.driver_mult if player is not None else 1.0
         out = {}
         for t in ais:
             level = host.roster.get(t.id, {}).get("level") or 1
             out[t.id] = scoring.kill_value(level, self.comms, host.world.settings.reload_s,
-                                           len(ais), t.vtype.points_mult)
+                                           len(ais), t.vtype.points_mult * driver)
         return out
 
     def send_score(self, host):
@@ -66,11 +72,14 @@ class SinglePlayerRules:
                 self.state = "over"
                 names = {tid: r.get("name", "?") for tid, r in host.roster.items()}
                 summary = self.stats.summary(player.id, names, config.TANK_LENGTH)
-                levels = sorted((r.get("level") or 1) for r in host.roster.values()
-                                if r["is_ai"])
+                ais = sorted(((r.get("level") or 1, r.get("vehicle", "mbt"))
+                              for r in host.roster.values() if r["is_ai"]))
                 host.broadcast({"t": "game_over", "score": self.score, "kills": self.kills,
                                 "rounds": self.rounds_cleared, "stats": summary,
-                                "ai_levels": levels, "comms": self.comms,
+                                "ai_levels": [lv for lv, _ in ais],
+                                "ai_vehicles": [v for _, v in ais],
+                                "vehicle": player.vtype.id, "comms": self.comms,
+                                "progressive": self.progressive,
                                 "reload_s": host.world.settings.reload_s})
 
     def tick(self, host):
@@ -88,9 +97,13 @@ class SinglePlayerRules:
                 self.state = "clear"
                 self.rounds_cleared += 1
                 self.clear_at = w.tick + round(config.ROUND_CLEAR_S * config.TICK_RATE)
-                host.broadcast({"t": "banner", "text": f"ROUND {self.rounds_cleared} CLEAR",
-                                "ticks": self.clear_at - w.tick})
+                text = f"ROUND {self.rounds_cleared} CLEAR"
+                if self.progressive and self.rounds_cleared < 10:
+                    text += f"   AI LEVEL {self.rounds_cleared + 1}"
+                host.broadcast({"t": "banner", "text": text, "ticks": self.clear_at - w.tick})
         elif self.state == "clear" and w.tick >= self.clear_at:
             self.state = "playing"
+            if self.progressive and self.on_new_round is not None:
+                self.on_new_round(self.rounds_cleared + 1)
             host.start_round(self.rng.randrange(1, 1_000_000))
             self.send_score(host)

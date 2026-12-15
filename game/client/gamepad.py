@@ -4,8 +4,9 @@ Uses SDL's GameController layer when available (pygame-ce: pygame._sdl2.controll
 every supported pad the same Xbox layout on Windows and Linux. Otherwise falls back to the raw
 joystick API with the usual XInput axis numbering.
 
-Driving (settings): left stick or D-pad turns; drive with the stick (up/down) or the triggers
-(RT forward, LT reverse). Fire: A, RB or RT. Menus: D-pad / stick, A select, B back, Start.
+Driving (settings): left stick turns the hull; drive with the stick (up/down) or the triggers
+(RT forward, LT reverse); D-pad up/down also drives. Turret: right stick left/right or D-pad
+left/right. Fire: A, RB or RT. Menus: D-pad / stick, A select, B back, Start.
 """
 import pygame
 
@@ -38,11 +39,12 @@ class _Pad:
     def axis(self, name):
         if self.ctrl is not None:
             code = {"lx": pygame.CONTROLLER_AXIS_LEFTX, "ly": pygame.CONTROLLER_AXIS_LEFTY,
+                    "rx": pygame.CONTROLLER_AXIS_RIGHTX,
                     "lt": pygame.CONTROLLER_AXIS_TRIGGERLEFT,
                     "rt": pygame.CONTROLLER_AXIS_TRIGGERRIGHT}[name]
             return max(-1.0, self.ctrl.get_axis(code) / AXIS_MAX)
         j = self.joy
-        idx = {"lx": 0, "ly": 1, "lt": 4, "rt": 5}[name]
+        idx = {"lx": 0, "ly": 1, "rx": 2, "lt": 4, "rt": 5}[name]
         if idx >= j.get_numaxes():
             return 0.0
         v = j.get_axis(idx)
@@ -81,8 +83,10 @@ def frame_from(pad, settings, tick=0):
     """The InputFrame a pad's current state means, given the gamepad settings."""
     dz = settings.gamepad_deadzone / 100
     lx, ly = pad.axis("lx"), pad.axis("ly")
-    turn = (1 if lx > dz or pad.button("right") else 0) - \
-        (1 if lx < -dz or pad.button("left") else 0)
+    turn = (1 if lx > dz else 0) - (1 if lx < -dz else 0)
+    rx = pad.axis("rx")
+    traverse = (1 if rx > dz or pad.button("right") else 0) - \
+        (1 if rx < -dz or pad.button("left") else 0)
     if settings.gamepad_drive == "triggers":
         throttle = (1 if pad.axis("rt") > 0.3 else 0) - (1 if pad.axis("lt") > 0.3 else 0)
     else:
@@ -94,7 +98,8 @@ def frame_from(pad, settings, tick=0):
         fire_with = "A"                     # RT already drives
     fire = {"A": pad.button("a"), "RB": pad.button("rb"),
             "RT": pad.axis("rt") > 0.5}.get(fire_with, pad.button("a"))
-    return InputFrame(tick, throttle, max(-1, min(1, turn)), bool(fire))
+    return InputFrame(tick, throttle, max(-1, min(1, turn)), bool(fire),
+                      max(-1, min(1, traverse)))
 
 
 class Gamepads:
@@ -179,4 +184,5 @@ def combine(a, b):
     if b is None:
         return a
     return InputFrame(a.tick, max(-1, min(1, a.throttle + b.throttle)),
-                      max(-1, min(1, a.turn + b.turn)), a.fire or b.fire)
+                      max(-1, min(1, a.turn + b.turn)), a.fire or b.fire,
+                      max(-1, min(1, a.traverse + b.traverse)))

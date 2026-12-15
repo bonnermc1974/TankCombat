@@ -16,6 +16,7 @@ import random
 import uuid
 
 import config
+from game.content import vehicles
 from game.net import protocol
 from game.net.reliable import ReliableChannel
 from game.sim import mapgen
@@ -93,13 +94,14 @@ class HostSession:
     def _take_spawn(self):
         return self.free_spawns.pop(0) if self.free_spawns else 0
 
-    def add_ai(self, name, input_fn, level=None):
+    def add_ai(self, name, input_fn, level=None, vehicle=vehicles.DEFAULT):
         # AI takes spawns from the end, so humans get left/right (opposite) first
         spawn = self.free_spawns.pop() if self.free_spawns else 0
-        tank = self.world.add_tank(config.AI_COLOR, True, spawn)
+        vehicle = vehicles.valid(vehicle)
+        tank = self.world.add_tank(config.AI_COLOR, True, spawn, vehicle)
         self.local_inputs[tank.id] = input_fn
         self.roster[tank.id] = {"name": name, "color": config.AI_COLOR, "is_ai": True,
-                                "level": level}
+                                "level": level, "vehicle": vehicle}
         self.send_roster()
         return tank
 
@@ -202,10 +204,12 @@ class HostSession:
             peer.channel.send({"t": "reject", "reason": "Game is full"})
             return
         color = self.free_colors.pop(0)
-        tank = self.world.add_tank(color, False, self._take_spawn())
+        vehicle = vehicles.valid(msg.get("vehicle"))
+        tank = self.world.add_tank(color, False, self._take_spawn(), vehicle)
         peer.joined, peer.name, peer.tank_id = True, str(msg.get("name", "Player"))[:16], tank.id
         peer.token = token or uuid.uuid4().hex
-        self.roster[tank.id] = {"name": peer.name, "color": color, "is_ai": False}
+        self.roster[tank.id] = {"name": peer.name, "color": color, "is_ai": False,
+                                "vehicle": vehicle}
         self._welcome(peer)
         self.send_roster()
         log.info("%s joined from %s as %s", peer.name, peer.address, color)

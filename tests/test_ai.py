@@ -20,15 +20,15 @@ class FakeClock:
 
 class LevelTests(unittest.TestCase):
     def test_speed_scaling_anchors(self):
-        self.assertAlmostEqual(levels.params(1).mult, 0.5)
-        self.assertAlmostEqual(levels.params(10).mult, 1.25)
+        self.assertAlmostEqual(levels.params(1).mult, 0.375)       # D41: 25% easier
+        self.assertAlmostEqual(levels.params(10).mult, 0.9375)
         mults = [levels.params(i).mult for i in range(1, 11)]
         self.assertEqual(mults, sorted(mults))
 
     def test_level_scales_reload(self):
         w = mapgen.make_world(mapgen.generate(1, "small"))
         player = w.add_tank("red", False, 0)
-        for level, expect in ((1, 3.0), (10, 1.2)):
+        for level, expect in ((1, 4.0), (10, 1.6)):
             t = w.add_tank("ai", True, 1)
             Brain(t.id, level, AITeam()).apply_level_to_tank(t)
             self.assertAlmostEqual(w.reload_total_ticks(t) / 60, expect, places=2)

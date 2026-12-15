@@ -1,7 +1,9 @@
 """Draws a straight-overhead modern main battle tank with polygons (design doc §6.1).
 
 Local coordinates are in blocks: +x is forward (the gun), +y is the tank's right side.
-The hull is 5.6 x 2.8 blocks, centered on (0, 0).
+The hull is 5.6 x 2.8 blocks, centered on (0, 0). The turret turns around (PIVOT, 0), the same
+point the simulation uses (VehicleType.pivot). art="td" draws a turretless tank destroyer:
+a low casemate with a long fixed gun.
 """
 import math
 
@@ -34,6 +36,15 @@ TRACK_L = (-2.8, -1.4, 5.55, 0.46)   # x, y, w, h
 TRACK_R = (-2.8, 0.94, 5.55, 0.46)
 TRACK_PITCH = 0.42
 GUN_START, GUN_END = 1.55, 4.7
+PIVOT = -0.2
+
+# tank destroyer: casemate fighting compartment, gun fixed in the front plate
+CASEMATE = [(-1.9, -0.96), (1.2, -0.96), (2.2, -0.5), (2.2, 0.5), (1.2, 0.96), (-1.9, 0.96)]
+CASEMATE_TOP = [(-1.75, -0.78), (1.1, -0.78), (1.95, -0.4), (1.95, 0.4), (1.1, 0.78),
+                (-1.75, 0.78)]
+CASEMATE_BEVEL = [(1.1, -0.78), (1.95, -0.4), (1.95, 0.4), (1.1, 0.78), (1.0, 0.6),
+                  (1.0, -0.6)]
+TD_GUN_START, TD_GUN_END = 1.9, 5.6
 
 
 def _mix(a, b, t):
@@ -45,13 +56,15 @@ def _rect_poly(x, y, w, h):
 
 
 class _Xf:
-    """Local tank coordinates -> screen pixels."""
+    """Local tank coordinates -> screen pixels. (ox, 0) in local coordinates lands on (sx, sy):
+    the hull uses ox = 0, the turret its pivot."""
 
-    def __init__(self, sx, sy, ang, scale):
-        self.sx, self.sy, self.k = sx, sy, scale
+    def __init__(self, sx, sy, ang, scale, ox=0.0):
+        self.sx, self.sy, self.k, self.ox = sx, sy, scale, ox
         self.c, self.s = math.cos(ang), math.sin(ang)
 
     def pt(self, x, y):
+        x -= self.ox
         return (self.sx + (x * self.c - y * self.s) * self.k,
                 self.sy + (x * self.s + y * self.c) * self.k)
 
@@ -90,8 +103,9 @@ def _track(surf, xf, rect, travel, color, line):
 
 
 def draw_tank(surf, sx, sy, ang, scale, color, track_l=0.0, track_r=0.0, recoil=0.0,
-              wreck=False):
-    """Draw a tank centered at screen (sx, sy), facing `ang` radians, `scale` px per block."""
+              wreck=False, turret=0.0, art="tank"):
+    """Draw a tank centered at screen (sx, sy), hull facing `ang` radians, turret turned
+    `turret` radians from the hull, `scale` px per block."""
     base, dark, light = PALETTES["wreck" if wreck else color]
     xf = _Xf(sx, sy, ang, scale)
     track_col = (26, 24, 22) if wreck else TRACK
@@ -116,6 +130,48 @@ def draw_tank(surf, sx, sy, ang, scale, color, track_l=0.0, track_r=0.0, recoil=
     _circle(surf, xf, 2.45, -0.85, 0.09, METAL_DARK)
     _circle(surf, xf, 2.45, 0.85, 0.09, METAL_DARK)
 
+    if art == "td":
+        _casemate(surf, xf, base, dark, light, recoil, scale)
+    else:
+        px, py = xf.pt(PIVOT, 0.0)
+        _turret(surf, _Xf(px, py, ang + turret, scale, PIVOT), base, dark, light, recoil, scale)
+
+    if wreck:
+        # scorch marks
+        _circle(surf, xf, -0.3, 0.1, 0.55, (30, 26, 22))
+        _circle(surf, xf, 0.8, -0.4, 0.3, (36, 30, 26))
+
+
+def _casemate(surf, xf, base, dark, light, recoil, scale):
+    _fill(surf, xf.poly([(x - 0.15, y + 0.15) for x, y in CASEMATE]),
+          _mix(dark, (0, 0, 0), 0.35), aa_edge=False)
+    _fill(surf, xf.poly(CASEMATE), dark)
+    _fill(surf, xf.poly(CASEMATE_TOP), base)
+    _fill(surf, xf.poly(CASEMATE_BEVEL), light)
+    pygame.gfxdraw.aapolygon(surf, [(round(x), round(y)) for x, y in xf.poly(CASEMATE)],
+                             _mix(dark, METAL_DARK, 0.6))
+    if scale >= 4:                          # armor plate seams
+        _line(surf, xf, (-0.4, -0.78), (-0.4, 0.78), dark, 1)
+        _line(surf, xf, (-1.75, 0.0), (-0.4, 0.0), dark, 1)
+    # long heavy gun with a muzzle brake, through a ball mantlet in the front plate
+    r = recoil
+    _circle(surf, xf, 1.85, 0.0, 0.36, dark)
+    _circle(surf, xf, 1.85, 0.0, 0.26, base, dark)
+    _fill(surf, xf.poly(_rect_poly(TD_GUN_START - r, -0.14, TD_GUN_END - TD_GUN_START, 0.28)),
+          dark)
+    _fill(surf, xf.poly(_rect_poly(TD_GUN_START - r, -0.08, TD_GUN_END - TD_GUN_START, 0.09)),
+          base)
+    _fill(surf, xf.poly(_rect_poly(TD_GUN_END - 0.42 - r, -0.24, 0.42, 0.48)), METAL_DARK)
+    # hatches and periscopes
+    _circle(surf, xf, -1.0, 0.42, 0.26, dark)
+    _circle(surf, xf, -1.0, 0.42, 0.17, base, dark)
+    _circle(surf, xf, -1.0, -0.42, 0.2, dark)
+    _fill(surf, xf.poly(_rect_poly(0.55, -0.62, 0.3, 0.2)), METAL_DARK)
+    _fill(surf, xf.poly(_rect_poly(0.55, 0.42, 0.3, 0.2)), METAL_DARK)
+
+
+def _turret(surf, xf, base, dark, light, recoil, scale):
+    """The turret, bustle and gun, drawn in a frame that turns around the pivot."""
     # turret, with a soft shadow on the hull behind/right of it
     _fill(surf, xf.poly([(x - 0.15, y + 0.15) for x, y in TURRET]),
           _mix(dark, (0, 0, 0), 0.35), aa_edge=False)
@@ -145,11 +201,6 @@ def draw_tank(surf, sx, sy, ang, scale, color, track_l=0.0, track_r=0.0, recoil=
     _circle(surf, xf, -0.6, -0.42, 0.2, dark)
     _fill(surf, xf.poly(_rect_poly(0.3, -0.7, 0.34, 0.22)), METAL_DARK)        # gunner's sight
     _fill(surf, xf.poly(_rect_poly(-0.15, 0.5, 0.26, 0.26)), dark)             # commander's sight
-
-    if wreck:
-        # scorch marks
-        _circle(surf, xf, -0.3, 0.1, 0.55, (30, 26, 22))
-        _circle(surf, xf, 0.8, -0.4, 0.3, (36, 30, 26))
 
 
 def draw_tank_alpha(surf, sx, sy, ang, scale, color, alpha, **kw):

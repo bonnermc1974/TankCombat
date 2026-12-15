@@ -11,6 +11,7 @@ import random
 import socket
 
 import config
+from game.content import vehicles
 from game.net.client import ClientSession
 from game.net.discovery import DiscoveryServer
 from game.net.host import HostSession
@@ -37,14 +38,15 @@ class LanHost(GameSession):
     def __init__(self, name, seed, size_name, netcfg, clock, player_input=None, ai_count=0,
                  ai_level=3, comms=False, rounds_to_win=config.DEFAULT_ROUNDS_TO_WIN,
                  reload_s=config.DEFAULT_RELOAD_S, port=config.GAME_PORT,
-                 discovery_port=config.DISCOVERY_PORT, save_results=True, ai_levels=None):
+                 discovery_port=config.DISCOVERY_PORT, save_results=True, ai_levels=None,
+                 vehicle=vehicles.DEFAULT, ai_vehicles=None):
         self.clock = clock
         self.netcfg = netcfg
         if ai_levels is None:
             ai_levels = [ai_level] * ai_count
         ai_levels = list(ai_levels)[:2]         # at least 2 humans, at most 4 tanks
         ai_count = len(ai_levels)
-        self._init_ai(ai_levels, comms)
+        self._init_ai(ai_levels, comms, ai_vehicles)
         rng = random.Random(seed)
         self.udp = bind_game_port(port)
         self.port = self.udp.port
@@ -60,7 +62,8 @@ class LanHost(GameSession):
         self.cudp = UdpTransport(("127.0.0.1", 0))
         self.player = ClientSession(SimulatedTransport(self.cudp, netcfg, clock,
                                                        seed=rng.randrange(1 << 30)),
-                                    ("127.0.0.1", self.port), name, clock, player_input)
+                                    ("127.0.0.1", self.port), name, clock, player_input,
+                                    vehicle)
         self.clients = [self.player]
 
     def _beacon(self):
@@ -99,14 +102,15 @@ class LanHost(GameSession):
 class LanClient(GameSession):
     lan = True
 
-    def __init__(self, address, name, netcfg, clock, player_input=None):
+    def __init__(self, address, name, netcfg, clock, player_input=None,
+                 vehicle=vehicles.DEFAULT):
         self.clock = clock
         self.netcfg = netcfg
         self._init_ai([], False)
         self.address = address
         self.udp = UdpTransport(("0.0.0.0", 0))
         self.player = ClientSession(SimulatedTransport(self.udp, netcfg, clock), address, name,
-                                    clock, player_input)
+                                    clock, player_input, vehicle)
         self.clients = [self.player]
 
     def tick(self):

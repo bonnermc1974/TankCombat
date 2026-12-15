@@ -21,9 +21,19 @@ def load():
         return []
 
 
-def summary_text(ai_levels, comms, reload_s, size):
-    levels = "/".join(f"L{v}" for v in ai_levels)
-    return (f"{len(ai_levels)} AI {levels}{' comms' if comms else ''} {reload_s:.1f}s {size}")
+def summary_text(ai_levels, comms, reload_s, size, vehicle=None, ai_vehicles=None,
+                 progressive=False):
+    """e.g. "M vs 3 AI L1S/L3M/L5L comms 1.5s medium" (tank sizes as S/M/L). Progressive games
+    show the levels reached and "prog"."""
+    from game.content import vehicles
+    ai_vehicles = list(ai_vehicles or [])
+    short = [vehicles.get(ai_vehicles[i]).short if i < len(ai_vehicles) else ""
+             for i in range(len(ai_levels))]
+    levels = "/".join(f"L{v}{s}" for v, s in zip(ai_levels, short))
+    me = f"{vehicles.get(vehicle).short} vs " if vehicle else ""
+    return (f"{me}{len(ai_levels)} AI {levels}{' prog' if progressive else ''}"
+            f"{' comms' if comms else ''} {reload_s:.1f}s "
+            f"{size}")
 
 
 def add(name, score, kills, rounds, settings_text):

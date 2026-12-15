@@ -116,6 +116,59 @@ class Label(Item):
         return self.value_fn() if self.value_fn else ""
 
 
+class TableHeader(Item):
+    """Column titles above a set of Rows; columns are fractions of the menu width."""
+    selectable = False
+    height = 0.8
+
+    def __init__(self, label, titles, columns):
+        super().__init__(label)
+        self.titles, self.columns = titles, columns
+
+
+class Row(Item):
+    """One table line with several cells (Number / Choice / Label). Left/right change the
+    focused cell; Enter / A moves the focus to the next cell that can change."""
+
+    def __init__(self, label, cells, columns, help_text=""):
+        self.cells, self.columns = cells, columns
+        super().__init__(label, help_text)
+        editable = self.editable()
+        self.col = editable[0] if editable else 0
+        self.cell_rects = []                # (rect, cell index) from the last draw
+
+    def editable(self):
+        return [i for i, c in enumerate(self.cells)
+                if isinstance(c, Number) or (isinstance(c, Choice) and len(c.options) > 1)]
+
+    @property
+    def help(self):
+        cell = self.cells[self.col] if self.cells else None
+        text = (cell.help if cell is not None and cell.help else "") or self._help
+        if len(self.editable()) > 1:
+            text += "  Enter: next column."
+        return text
+
+    @help.setter
+    def help(self, text):
+        self._help = text
+
+    def on(self, action, menu):
+        editable = self.editable()
+        if not editable:
+            return None
+        if self.col not in editable:
+            self.col = editable[0]
+        if action == "select":
+            if len(editable) > 1:
+                self.col = editable[(editable.index(self.col) + 1) % len(editable)]
+                return "moved"
+            return None
+        if action in ("left", "right"):
+            return self.cells[self.col].on(action, menu)
+        return None
+
+
 class Spacer(Item):
     selectable = False
     height = 0.6
@@ -181,7 +234,15 @@ class Menu:
         for rect, i in self.rows:
             if rect.collidepoint(event.pos) and self.items[i].selectable:
                 self.index = i
-                if isinstance(self.items[i], (Choice, Number)):
+                item = self.items[i]
+                if isinstance(item, Row):
+                    for cell_rect, c in item.cell_rects:
+                        if cell_rect.collidepoint(event.pos) and c in item.editable():
+                            item.col = c
+                            left = event.pos[0] < cell_rect.x + 40
+                            return item.cells[c].on("left" if left else "right", self)
+                    return None
+                if isinstance(item, (Choice, Number)):
                     left = event.pos[0] < self.value_x + 40
                     return self.handle("left" if left else "right")
                 return self.handle("select")
@@ -219,6 +280,22 @@ def draw_menu(surf, menu, fonts, area=None, footer=""):
                 color = DIM
             img = font.render(it.label, True, color)
             surf.blit(img, (area.x, y + (h - img.get_height()) / 2))
+        if isinstance(it, TableHeader):
+            for title, frac in zip(it.titles, it.columns):
+                img = small.render(title, True, DIM)
+                surf.blit(img, (area.x + area.w * frac, y + h - img.get_height()))
+        if isinstance(it, Row):
+            it.cell_rects = []
+            for c, (cell, frac) in enumerate(zip(it.cells, it.columns)):
+                x = area.x + area.w * frac
+                focused = selected and c == it.col and c in it.editable()
+                text = cell.value_text()
+                if focused:
+                    text = f"<  {text}  >"
+                img = font.render(text, True, ACCENT if focused else
+                                  (DIM if isinstance(cell, Label) else TEXT))
+                surf.blit(img, (x, y + (h - img.get_height()) / 2))
+                it.cell_rects.append((pygame.Rect(x - 6, y, img.get_width() + 12, h), c))
         value = it.value_text()
         if value:
             arrows = isinstance(it, (Choice, Number)) and selected

@@ -10,6 +10,7 @@ import random
 
 from game.ai import levels
 from game.ai.brain import AITeam, Brain
+from game.content import vehicles
 from game.net.client import ClientSession
 from game.net.host import HostSession
 from game.net.rules import SinglePlayerRules
@@ -52,9 +53,13 @@ class GameSession:
     remote_bots = False
     lan = False
 
-    def _init_ai(self, ai_levels, comms):
-        """ai_levels: one level (1-10) per AI tank, so levels can be mixed."""
+    def _init_ai(self, ai_levels, comms, ai_vehicles=None):
+        """ai_levels: one level (1-10) per AI tank, so levels can be mixed; ai_vehicles: one
+        vehicle id per AI tank (default Medium)."""
         self.ai_levels = list(ai_levels)
+        ai_vehicles = list(ai_vehicles or [])
+        self.ai_vehicles = [vehicles.valid(ai_vehicles[i] if i < len(ai_vehicles) else None)
+                            for i in range(len(self.ai_levels))]
         self.ai_level = max(self.ai_levels) if self.ai_levels else 1
         self.ai_count = len(self.ai_levels)
         self.mode_index = 0
@@ -76,7 +81,7 @@ class GameSession:
 
             def fn(world, holder=holder):
                 return holder["brain"].get_input(world, self.mode)
-            tank = self.host.add_ai(f"AI {i}", fn, level)
+            tank = self.host.add_ai(f"AI {i}", fn, level, self.ai_vehicles[i - 1])
             b = Brain(tank.id, level, self.team, seed=i * 7919)
             b.apply_level_to_tank(tank)
             holder["brain"] = self.brains[i] = b
@@ -116,14 +121,18 @@ class GameSession:
 class LocalGame(GameSession):
     def __init__(self, seed, size_name, netcfg: NetSimConfig, clock, remote_bots=False,
                  ai_level=5, bot_count=3, player_input=None, comms=False, ai_levels=None,
-                 reload_s=None, name="You"):
+                 reload_s=None, name="You", vehicle=vehicles.DEFAULT, ai_vehicles=None,
+                 progressive=False):
         self.clock = clock
         self.netcfg = netcfg
         self.remote_bots = remote_bots
         if ai_levels is None:
             ai_levels = [ai_level] * bot_count
+        progressive = progressive and not remote_bots
+        if progressive:
+            ai_levels = [1] * len(ai_levels)        # D42: round 1 is level 1
         self.bot_count = len(ai_levels)
-        self._init_ai([] if remote_bots else ai_levels, comms)
+        self._init_ai([] if remote_bots else ai_levels, comms, ai_vehicles)
         self.ai_level = max(ai_levels) if ai_levels else ai_level
         self.hub = LocalHub()
         self.mapdata = mapgen.generate(seed, size_name)
@@ -132,7 +141,7 @@ class LocalGame(GameSession):
         self.host = HostSession(self._link("host", rng), self.mapdata, settings, clock,
                                 seed=seed)
         self.player = ClientSession(self._link("player", rng), "host", name, clock,
-                                    player_input)
+                                    player_input, vehicle)
         self.clients = [self.player]
         if remote_bots:
             for i in range(1, self.bot_count + 1):
@@ -140,7 +149,9 @@ class LocalGame(GameSession):
                                                   f"Remote {i}", clock,
                                                   self._remote_bot(i)))
         else:
-            self.host.rules = SinglePlayerRules("player", comms, seed=seed)
+            self.host.rules = SinglePlayerRules("player", comms, seed=seed,
+                                                progressive=progressive)
+            self.host.rules.on_new_round = lambda n: self.set_ai_level(min(10, n))
 
     def _remote_bot(self, index):
         """Virtual remote player: hunts only the real player."""

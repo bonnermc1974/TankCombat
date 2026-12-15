@@ -184,16 +184,16 @@ class AimTests(unittest.TestCase):
             if not tg.alive:
                 w.wrecks.clear()
                 tg.alive, tg.hp = True, 1
-            turn, fire = aimer.update(w, me, tg)
-            ev = w.step({me.id: InputFrame(0, 0, turn, fire)})
+            traverse, fire = aimer.update(w, me, tg)           # turreted: aims with the turret
+            ev = w.step({me.id: InputFrame(0, 0, 0, fire, traverse)})
             shots += sum(e["type"] == "fire" for e in ev)
             hits += sum(e["type"] == "tank_destroyed" for e in ev)
         return hits / shots
 
     def test_accuracy_follows_level(self):
-        self.assertLess(self.hit_rate(1), 0.25)
-        self.assertTrue(0.35 < self.hit_rate(5) < 0.65)
-        self.assertGreater(self.hit_rate(10), 0.9)
+        self.assertLess(self.hit_rate(1), 0.2)                # D41: 7.5% / 37% / 74%
+        self.assertTrue(0.25 < self.hit_rate(5) < 0.5)
+        self.assertTrue(0.62 < self.hit_rate(10) < 0.86)
 
 
 if __name__ == "__main__":

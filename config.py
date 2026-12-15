@@ -53,9 +53,11 @@ DISCOVERY_PORT = 41970
 GAME_PORT = 41971
 
 # --- AI (design doc §9) --------------------------------------------------------
-# Chance that a shot is *meant* to hit, per level. On a miss roll the AI aims just off target.
-AI_ACCURACY = {1: 0.10, 2: 0.20, 3: 0.30, 4: 0.40, 5: 0.50,
-               6: 0.60, 7: 0.70, 8: 0.80, 9: 0.90, 10: 0.99}
+# Chance that a shot is *meant* to hit, per level (against a Medium). On a miss roll the AI aims
+# just off target. D41: both ends 25% below the first table (10% .. 99%), straight line between:
+# 7.5% at level 1 .. 74.25% at level 10 (L5 37%).
+AI_EASIEST, AI_HARDEST = 0.075, 0.7425
+AI_ACCURACY = {lv: AI_EASIEST + (AI_HARDEST - AI_EASIEST) * (lv - 1) / 9 for lv in range(1, 11)}
 AI_LEAD_FROM_LEVEL = 3         # from this level the AI leads moving targets (below: aims at you)
 AI_TURN_LEAD_FROM_LEVEL = 8    # from this level the lead also accounts for the target turning
 AI_AIM_PATIENCE_S = 0.75       # a "hit" shot that can't line up exactly fires anyway after this
