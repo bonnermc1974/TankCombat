@@ -142,6 +142,20 @@ def draw_tank(surf, sx, sy, ang, scale, color, track_l=0.0, track_r=0.0, recoil=
         _circle(surf, xf, 0.8, -0.4, 0.3, (36, 30, 26))
 
 
+def tank_icon(size, color="red"):
+    """A tank on a transparent square, pointing up and right with the turret turned a little:
+    the window icon and the exe icon. Drawn 4x larger and scaled down for smooth edges."""
+    big = size * 4
+    surf = pygame.Surface((big, big), pygame.SRCALPHA)
+    scale = big / 6.0
+    ang = -math.pi / 4
+    # the gun reaches further forward than the hull does back: shift the center back a bit
+    c, s = math.cos(ang), math.sin(ang)
+    sx, sy = big / 2 - c * 0.9 * scale, big / 2 - s * 0.9 * scale
+    draw_tank(surf, sx, sy, ang, scale, color, turret=-0.25)
+    return pygame.transform.smoothscale(surf, (size, size))
+
+
 def _casemate(surf, xf, base, dark, light, recoil, scale):
     _fill(surf, xf.poly([(x - 0.15, y + 0.15) for x, y in CASEMATE]),
           _mix(dark, (0, 0, 0), 0.35), aa_edge=False)

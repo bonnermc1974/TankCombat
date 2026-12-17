@@ -21,7 +21,7 @@ import pygame
 
 import config
 from game import diag, highscores
-from game.client import ui
+from game.client import tankart, ui
 from game.client.gamepad import Gamepads, combine
 from game.client.input import KeyboardInput
 from game.client.render import Renderer
@@ -109,6 +109,7 @@ class App:
         return self.cli["name"] or self.settings.name
 
     def _make_screen(self):
+        pygame.display.set_icon(tankart.tank_icon(64))
         if self.fullscreen:
             self.screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
         else:

@@ -7,19 +7,20 @@ import random
 import pygame
 
 import config
+from game import resources
 from game.client import arenaart, tankart, ui
 from game.content import vehicles
 from game.version import BUILD_STEP, GAME_VERSION
 
 BG = (18, 19, 21)
-PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SPLASH_FILES = ("CombatTank.png", "CombatTank.jpeg", "CombatTank.jpg")
 
 
 def load_splash():
-    """The title-screen picture from the project folder, or None if it isn't there."""
+    """The title-screen picture from the project folder (or the exe's bundle), or None if it
+    isn't there."""
     for name in SPLASH_FILES:
-        path = os.path.join(PROJECT_DIR, name)
+        path = resources.path(name)
         if os.path.exists(path):
             try:
                 return pygame.image.load(path)

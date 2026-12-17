@@ -2,3 +2,6 @@
 *.py text eol=lf
 *.md text
 *.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary

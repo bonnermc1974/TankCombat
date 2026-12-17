@@ -538,6 +538,15 @@ Everything is saved to `%APPDATA%\Combat\settings.json` and remembered between r
 - **Nuitka** compiles Python to C. It can run faster and is flagged by antivirus less often, but builds take minutes and need a C compiler. It's worth trying later if performance or antivirus false positives become a problem. The code doesn't need to change for either tool.
 - Target: Windows 10/11, 64-bit. The game must run on a machine without Python installed.
 
+**Built (step 7):** `python build.py` runs PyInstaller and writes `dist/Combat.exe`, one file of about 16 MB that runs without Python. `python build.py --onedir` writes the folder version instead.
+- **Windowed exe.** There is no console window. Everything worth reading goes to the log file (§13).
+- **What's in the exe.** The only data file bundled is the splash picture, found through `sys._MEIPASS` (`game/resources.py`). Sounds are generated in code.
+- **What stays outside.** Settings, high scores, battle results and logs stay in the data folder (`%APPDATA%\Combat`). A new exe keeps them.
+- **Icon and file properties.** The icon is drawn from the game's own tank art at build time, and is also the window icon. The Windows file properties show the game version.
+- **Build environment.** Build in a virtual environment with `requirements-dev.txt` (pygame-ce plus PyInstaller), so the exe gets pygame-ce even if classic pygame is installed globally.
+- **Compatibility.** A packaged game and a game run from source can play each other when they have the same version (§4.5).
+- **SmartScreen.** The exe isn't code-signed, so Windows SmartScreen warns on first run ("More info → Run anyway"). Antivirus may also flag a fresh PyInstaller build. The `--onedir` build or code signing would help if that becomes a problem.
+
 ## 15. Decisions log
 
 | # | Question | Decision |
@@ -583,6 +592,7 @@ Everything is saved to `%APPDATA%\Combat\settings.json` and remembered between r
 | D41 | Easier AI levels | Playtest: above level 5 nearly unplayable, level 10 unplayable. Level 1 and level 10 are both 25% easier (accuracy 7.5% … 74%, speed/turn/reload ×0.375 … ×0.94, reaction and dodging 25% weaker), with a straight line in between. Points per kill are unchanged (1000 × level). |
 | D42 | Progressive AI levels | Single player option, on by default: every AI tank starts at level 1 and goes up one level per round, to 10. Off uses the per-tank levels from setup. Hosted games keep fixed levels. |
 | D43 | Choosing a tank in the lobby | Playtest: joining players never saw a tank choice (it was one line on the server list, and `--join` skips that screen). Left/Right in the lobby now changes your tank for everyone, host included; the host ignores changes once the match starts. |
+| D44 | Packaging | Step 7: PyInstaller, a one-file windowed exe by default (easy to hand to another player), `--onedir` as an option. Settings and scores stay in `%APPDATA%\Combat`, so updating the exe loses nothing. Packaging doesn't change the game, so the version stays 0.4.0 / protocol 4 (build step 7): an exe and a source copy can still play each other. |
 
 ## 16. Open questions
 

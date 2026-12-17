@@ -11,7 +11,16 @@ import argparse
 import os
 import sys
 
-os.chdir(os.path.dirname(os.path.abspath(__file__)))
+from game import resources
+
+if resources.frozen():
+    # The exe has no console: give print() and tracebacks somewhere harmless to go (the log
+    # file has everything). Don't chdir into the bundle, or Windows can't delete it at exit.
+    for _name in ("stdout", "stderr"):
+        if getattr(sys, _name) is None:
+            setattr(sys, _name, open(os.devnull, "w"))
+else:
+    os.chdir(resources.PROJECT_DIR)
 
 import pygame  # noqa: E402
 
